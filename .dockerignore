@@ -1,0 +1,9 @@
+node_modules
+dist
+scratch
+test
+.git
+*.pdf
+problem_set
+prd.md
+prompt.md

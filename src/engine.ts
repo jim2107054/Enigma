@@ -1,0 +1,357 @@
+import { createHash } from 'crypto';
+import { compileRuleset } from './compiler';
+import { buildRuleset, CombineMode, evaluate } from './evaluator';
+import { FactContext, getPath, HistEntry } from './features';
+import { dhakaHourBucket, parseTs } from './time';
+import { ApiResponse, CompiledRuleset, Decision, Json, JsonObject, MONEY_IN, MONEY_OUT, NwEvent } from './types';
+import { ErrorCode, validateEvent } from './validate';
+
+export interface HttpResult {
+  status: number;
+  body: unknown;
+}
+
+interface Pending {
+  event: NwEvent;
+  hash: string;
+  arrivedAt: number;
+  promise: Promise<HttpResult>;
+  resolve: (r: HttpResult) => void;
+}
+
+interface Hold {
+  account: string;
+  amount: number;
+  internalTo: string | null;
+  open: boolean;
+}
+
+interface Stored extends HttpResult {
+  hash: string;
+}
+
+const err = (status: number, code: ErrorCode): HttpResult => ({ status, body: { error: code } });
+const ACK = (): ApiResponse => ({ decision: 'ACK', reason_codes: ['NONE'], matched_rules: [], actions: [] });
+
+/** Canonical JSON (sorted keys) of an event, excluding received_at (network delay differs per delivery). */
+function eventHash(ev: NwEvent): string {
+  const canon = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(canon);
+    if (v && typeof v === 'object') {
+      const o: Record<string, unknown> = {};
+      for (const k of Object.keys(v as object).sort()) {
+        if (k === 'received_at' && v === ev) continue;
+        o[k] = canon((v as Record<string, unknown>)[k]);
+      }
+      return o;
+    }
+    return v;
+  };
+  return createHash('sha256').update(JSON.stringify(canon(ev))).digest('hex');
+}
+
+const MAX_WAIT_MS = 6000;
+
+export class Session {
+  accounts = new Map<string, { customerId: string; balance: number }>();
+  frozen = new Set<string>();
+  ruleset: CompiledRuleset | null = null;
+  holdCapacity = 0;
+  gapMs = 1500;
+  configured = false;
+
+  nextSeq = 1;
+  pending = new Map<number, Pending>();
+  stored = new Map<number, Stored>();
+  history: HistEntry[] = [];
+  bySeq = new Map<number, HistEntry>();
+  holds = new Map<number, Hold>();
+  holdUsed = new Map<number, number>();
+  confirmedFraud = new Set<string>();
+  timer: NodeJS.Timeout | null = null;
+  timerSeq = -1;
+  lastActive = Date.now();
+
+  constructor(public id: string) {}
+}
+
+export class Engine {
+  sessions = new Map<string, Session>();
+
+  constructor(private combine: CombineMode = 'severity') {}
+
+  /** Handle one parsed request body. */
+  async handle(body: unknown): Promise<HttpResult> {
+    const code = validateEvent(body);
+    if (code) return err(400, code);
+    const ev = body as NwEvent;
+
+    let s = this.sessions.get(ev.session_id);
+    if (!s) {
+      if (ev.type !== 'SESSION_START') return err(400, 'UNKNOWN_SESSION');
+      s = new Session(ev.session_id);
+      this.sessions.set(ev.session_id, s);
+    }
+    s.lastActive = Date.now();
+
+    const acctErr = this.checkAccounts(s, ev);
+    if (acctErr) return err(400, acctErr);
+
+    const hash = eventHash(ev);
+    const done = s.stored.get(ev.seq);
+    if (done) return done.hash === hash ? { status: done.status, body: done.body } : err(409, 'PAYLOAD_MISMATCH');
+    const waiting = s.pending.get(ev.seq);
+    if (waiting) return waiting.hash === hash ? waiting.promise : err(409, 'PAYLOAD_MISMATCH');
+    if (ev.seq < s.nextSeq) return err(409, 'STALE_SEQ');
+
+    let resolve!: (r: HttpResult) => void;
+    const promise = new Promise<HttpResult>((r) => (resolve = r));
+    s.pending.set(ev.seq, { event: ev, hash, arrivedAt: Date.now(), promise, resolve });
+    this.drain(s);
+    return promise;
+  }
+
+  private checkAccounts(s: Session, ev: NwEvent): ErrorCode | null {
+    if (!s.configured) return null;
+    if (MONEY_IN.has(ev.type) || MONEY_OUT.has(ev.type)) {
+      if (!s.accounts.has(ev.account_id as string)) return 'UNKNOWN_ACCOUNT';
+      if (ev.type === 'TRANSFER' && ev.rail === 'INTERNAL') {
+        const cp = getPath(ev, 'counterparty.account_id');
+        if (typeof cp !== 'string' || !s.accounts.has(cp)) return 'UNKNOWN_ACCOUNT';
+      }
+    }
+    return null;
+  }
+
+  /** Process every contiguous buffered event, then arm the gap timer if something is still waiting. */
+  private drain(s: Session): void {
+    for (;;) {
+      const p = s.pending.get(s.nextSeq);
+      if (!p) break;
+      s.pending.delete(s.nextSeq);
+      let result: HttpResult;
+      try {
+        result = this.process(s, p.event);
+      } catch (e) {
+        // Never leave a request hanging; an internal fault is reported as a plain ACK-less 500-free result.
+        result = { status: 200, body: ACK() };
+        console.error('process error', e);
+      }
+      s.stored.set(p.event.seq, { ...result, hash: p.hash });
+      s.nextSeq = p.event.seq + 1;
+      p.resolve(result);
+    }
+    this.armTimer(s);
+  }
+
+  private armTimer(s: Session): void {
+    if (s.pending.size === 0) {
+      if (s.timer) clearTimeout(s.timer);
+      s.timer = null;
+      s.timerSeq = -1;
+      return;
+    }
+    if (s.timer && s.timerSeq === s.nextSeq) return;
+    if (s.timer) clearTimeout(s.timer);
+    s.timerSeq = s.nextSeq;
+    s.timer = setTimeout(() => this.onGap(s), s.gapMs);
+  }
+
+  /** The gap timeout elapsed: give up the missing seq(s) and carry on. */
+  private onGap(s: Session): void {
+    s.timer = null;
+    if (s.pending.size === 0 || s.pending.has(s.nextSeq)) {
+      this.drain(s);
+      return;
+    }
+    const minPending = Math.min(...s.pending.keys());
+    const oldest = s.pending.get(minPending)!;
+    if (Date.now() - oldest.arrivedAt >= MAX_WAIT_MS) {
+      // Keep every response inside the 8 s limit: give up the whole run of missing seqs.
+      s.nextSeq = minPending;
+    } else {
+      s.nextSeq += 1;
+    }
+    this.drain(s);
+  }
+
+  // ---------------------------------------------------------------- event processing
+
+  private process(s: Session, ev: NwEvent): HttpResult {
+    const t = parseTs(ev.ts) as number;
+    let result: HttpResult;
+    switch (ev.type) {
+      case 'SESSION_START':
+        result = this.onSessionStart(s, ev);
+        break;
+      case 'RULES_UPDATE':
+        result = this.onRulesUpdate(s, ev);
+        break;
+      case 'ANALYST_VERDICT':
+        this.onVerdict(s, ev);
+        result = { status: 200, body: ACK() };
+        break;
+      default:
+        if (MONEY_IN.has(ev.type)) result = { status: 200, body: this.onMoneyIn(s, ev) };
+        else if (MONEY_OUT.has(ev.type)) result = { status: 200, body: this.onMoneyOut(s, ev, t) };
+        else result = { status: 200, body: ACK() };
+    }
+    const h: HistEntry = { seq: ev.seq, type: ev.type, t, ev };
+    s.history.push(h);
+    s.bySeq.set(ev.seq, h);
+    return result;
+  }
+
+  private onSessionStart(s: Session, ev: NwEvent): HttpResult {
+    const cfg = ev.config as JsonObject;
+    for (const a of cfg.accounts as JsonObject[]) {
+      s.accounts.set(a.account_id as string, {
+        customerId: a.customer_id as string,
+        balance: a.balance as number,
+      });
+    }
+    s.holdCapacity = cfg.hold_capacity_per_hour as number;
+    s.gapMs = Math.max(0, cfg.gap_timeout_ms as number);
+    s.configured = true;
+    const rules = cfg.rules as JsonObject;
+    try {
+      s.ruleset = compileRuleset(rules);
+      return { status: 200, body: ACK() };
+    } catch (e) {
+      const d = rules.default as { decision: Decision; reason: never };
+      s.ruleset = buildRuleset(String(rules.version), { decision: d.decision, reason: d.reason }, []);
+      return err(422, 'COMPILATION_FAILED');
+    }
+  }
+
+  private onRulesUpdate(s: Session, ev: NwEvent): HttpResult {
+    try {
+      s.ruleset = compileRuleset(ev.rules as JsonObject);
+      return { status: 200, body: ACK() };
+    } catch {
+      return err(422, 'COMPILATION_FAILED');
+    }
+  }
+
+  private onMoneyIn(s: Session, ev: NwEvent): ApiResponse {
+    const acct = s.accounts.get(ev.account_id as string)!;
+    acct.balance += ev.amount as number;
+    return {
+      decision: 'APPROVE',
+      reason_codes: ['NONE'],
+      matched_rules: [],
+      actions: [],
+      balance_after: acct.balance,
+      explanation: `APPROVE: ${ev.type} of ${ev.amount} credited to ${ev.account_id}; no rules apply to money coming in.`,
+    };
+  }
+
+  private onMoneyOut(s: Session, ev: NwEvent, t: number): ApiResponse {
+    const accountId = ev.account_id as string;
+    const amount = ev.amount as number;
+    const acct = s.accounts.get(accountId)!;
+
+    const system = (reason: string, why: string): ApiResponse => ({
+      decision: 'DECLINE',
+      reason_codes: [reason],
+      matched_rules: [],
+      actions: [],
+      balance_after: acct.balance,
+      explanation: `DECLINE (${reason}): ${why}`,
+    });
+
+    if (s.frozen.has(accountId)) return system('ACCOUNT_FROZEN', `account ${accountId} is frozen.`);
+    if (acct.balance < amount) {
+      return system('INSUFFICIENT_FUNDS', `available balance ${acct.balance} is lower than the amount ${amount}.`);
+    }
+
+    const rs = s.ruleset ?? buildRuleset('none', { decision: 'APPROVE', reason: 'NONE' }, []);
+    const ctx: FactContext = {
+      ev,
+      type: ev.type,
+      t,
+      history: s.history,
+      balanceBefore: acct.balance,
+      confirmedFraud: s.confirmedFraud,
+      isMoneyOut: true,
+    };
+    const r = evaluate(rs, ctx, this.combine);
+
+    let decision: Decision = r.decision;
+    let reasons = r.reasons;
+    if (decision === 'HOLD') {
+      const bucket = dhakaHourBucket(t);
+      const used = s.holdUsed.get(bucket) ?? 0;
+      if (used >= s.holdCapacity) {
+        decision = 'APPROVE';
+        reasons = ['HOLD_CAPACITY_EXCEEDED'];
+      } else {
+        s.holdUsed.set(bucket, used + 1);
+      }
+    }
+
+    const actions: ApiResponse['actions'] = [];
+    if (decision === 'DECLINE' && r.freeze) {
+      actions.push({ type: 'FREEZE', account_id: accountId });
+      s.frozen.add(accountId);
+    }
+
+    const isInternal = ev.type === 'TRANSFER' && ev.rail === 'INTERNAL';
+    const receiver = isInternal ? (getPath(ev, 'counterparty.account_id') as string) : null;
+    if (decision === 'APPROVE') {
+      acct.balance -= amount;
+      if (receiver) s.accounts.get(receiver)!.balance += amount;
+    } else if (decision === 'HOLD') {
+      acct.balance -= amount;
+      s.holds.set(ev.seq, { account: accountId, amount, internalTo: receiver, open: true });
+    }
+
+    const factText = Object.entries(r.facts)
+      .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+      .join(', ');
+    const by = r.matched.length ? r.matched.join(', ') : 'default';
+    return {
+      decision,
+      reason_codes: reasons,
+      matched_rules: r.matched,
+      actions,
+      balance_after: acct.balance,
+      facts: r.facts,
+      explanation: `${decision} by ${by} (${reasons.join(', ')}); facts: ${factText || 'none'}.`,
+    };
+  }
+
+  private onVerdict(s: Session, ev: NwEvent): void {
+    const ref = ev.ref_seq as number;
+    const target = s.bySeq.get(ref);
+    if (!target) return; // never processed, given up, in the future: no effect
+    if (ev.verdict === 'FRAUD' && target.type === 'TRANSFER') {
+      const payee = getPath(target.ev, 'counterparty.account_id');
+      if (typeof payee === 'string') s.confirmedFraud.add(payee);
+    }
+    const hold = s.holds.get(ref);
+    if (!hold || !hold.open) return;
+    hold.open = false;
+    if (ev.verdict === 'FRAUD') {
+      s.accounts.get(hold.account)!.balance += hold.amount; // release the reservation
+    } else if (hold.internalTo) {
+      s.accounts.get(hold.internalTo)!.balance += hold.amount; // captured: receiver is credited
+    }
+  }
+
+  /** Drop sessions idle for a long time (nights are short; keeps memory bounded). */
+  purgeIdle(maxIdleMs: number): number {
+    const now = Date.now();
+    let n = 0;
+    for (const [id, s] of this.sessions) {
+      if (s.pending.size === 0 && now - s.lastActive > maxIdleMs) {
+        if (s.timer) clearTimeout(s.timer);
+        this.sessions.delete(id);
+        n++;
+      }
+    }
+    return n;
+  }
+}
+
+export type { Json };

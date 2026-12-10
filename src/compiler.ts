@@ -8,6 +8,7 @@
  *   4. resolve every leaf to a keyword of the table via concept matching
  */
 import { buildRuleset } from './evaluator';
+import { isKnownFact } from './features';
 import { CompiledRule, CompiledRuleset, Condition, Decision, Json, JsonObject, Op, Reason } from './types';
 
 // ------------------------------------------------------------------ atoms
@@ -239,11 +240,18 @@ function maskComparators(s: string, m: Masker): string {
 
 /** The English of a rule cannot be turned into the JSON representation (answered with 422 COMPILATION_FAILED). */
 export class CompilationError extends Error {
-  constructor(message: string, readonly ruleId?: string) {
+  constructor(
+    message: string,
+    readonly ruleId?: string,
+    /** 'malformed': the text is not a valid rule (no outcome...); 'unsupported_syntax': valid-looking wording the parser cannot read. */
+    readonly kind: 'malformed' | 'unsupported_syntax' = 'malformed',
+  ) {
     super(message);
     this.name = 'CompilationError';
   }
 }
+
+const unsupported = (msg: string): CompilationError => new CompilationError(msg, undefined, 'unsupported_syntax');
 
 interface Outcome {
   decision: Decision;
@@ -444,7 +452,7 @@ class Parser {
 
   private term(): Condition {
     const t = this.toks[this.i++];
-    if (!t) throw new CompilationError('unexpected end of condition');
+    if (!t) throw unsupported('unexpected end of condition');
     switch (t.t) {
       case 'NOT':
         return { not: this.term() };
@@ -465,7 +473,7 @@ class Parser {
       case 'LEAF':
         return this.leaf(t.text);
       default:
-        throw new CompilationError(`unexpected token ${t.t}`);
+        throw unsupported(`unexpected token ${t.t}`);
     }
   }
 
@@ -791,8 +799,15 @@ const NUMERIC_EVENT_FIELDS = new Set([
   'event.customer.avg_monthly_out',
 ]);
 
+/** Words that name a measurable quantity: a leaf about one the table lacks is a deliberately undefined quantity. */
+const QUANTITY_EVIDENCE =
+  /\b(?:score|scores|rating|risk|number of|how many|count of|total|sum of|average|largest|biggest|highest|lowest|smallest|maximum|minimum|ratio|percentage|percent)\b|\b(?:minutes?|days?|hours?|times|taka)\b/;
+
 class LeafResolver {
   warnings: string[] = [];
+  /** Leaves that read as undefined quantities (missing facts) and leaves whose wording was not understood. */
+  undefinedLeaves: string[] = [];
+  unsupportedLeaves: string[] = [];
   constructor(private m: Masker) {}
 
   /** Expand txt atoms back into text; collect cmp atoms in order. */
@@ -853,7 +868,10 @@ class LeafResolver {
       this.warnings.push(`unrecognised condition: "${text.trim()}"`);
       // a recognisable comparison about an undefined quantity reads as missing (RL §1.6 item 5);
       // text with no comparison at all is not a condition
-      if (!cmp) throw new CompilationError(`cannot read condition: "${text.trim()}"`);
+      if (!cmp) throw unsupported(`cannot read condition: "${text.trim()}"`);
+      // positive evidence of a quantity (a score, a count, a window, a unit) means "undefined"; anything else is wording we do not know
+      if (cmp.unit || QUANTITY_EVIDENCE.test(x)) this.undefinedLeaves.push(text.trim());
+      else this.unsupportedLeaves.push(text.trim());
       return { fact: undef('unrecognised'), op: cmp.op, value: cmp.value } as Condition;
     }
 
@@ -865,6 +883,7 @@ class LeafResolver {
     ) {
       // a quantity about a non-numeric field ("device seen on 3 or more accounts") is not that field
       this.warnings.push(`undefined quantity: "${text.trim()}"`);
+      this.undefinedLeaves.push(text.trim());
       return { fact: undef('unrecognised'), op: cmp.op, value: cmp.value } as Condition;
     }
 
@@ -887,7 +906,7 @@ class LeafResolver {
     }
     if (vals.length === 1) return { fact: subj.fact, op: 'eq', value: vals[0] };
     if (vals.length > 1) return { fact: subj.fact, op: 'in', value: vals };
-    throw new CompilationError(`no comparison in: "${text.trim()}"`);
+    throw unsupported(`no comparison in: "${text.trim()}"`);
   }
 }
 
@@ -900,11 +919,24 @@ export interface CompiledText {
   warnings: string[];
 }
 
-export function compileText(text: string): CompiledText {
+export interface OutcomeParts {
+  decision: Decision;
+  reason: Reason;
+  freeze: boolean;
+  stop: boolean;
+}
+
+interface Internal extends CompiledText {
+  undefinedLeaves: string[];
+  unsupportedLeaves: string[];
+}
+
+function compileInternal(text: string, sink?: { outcome?: OutcomeParts }): Internal {
   const m = new Masker();
   let s = normalize(text);
   s = maskQuotes(s, m);
   const out = extractOutcome(s);
+  if (sink) sink.outcome = { decision: out.decision, reason: out.reason, freeze: out.freeze, stop: out.stop };
   let cond = maskDescriptive(out.rest, m);
   cond = maskComparators(cond, m);
   const resolver = new LeafResolver(m);
@@ -914,14 +946,64 @@ export function compileText(text: string): CompiledText {
     when = new Parser(toks, (t) => resolver.resolve(t)).parse();
   } catch (e) {
     if (e instanceof CompilationError) throw e;
-    throw new CompilationError(`malformed condition structure: ${(e as Error).message}`);
+    throw unsupported(`malformed condition structure: ${(e as Error).message}`);
   }
   return {
     when,
     then: { decision: out.decision, reason: out.reason, freeze: out.freeze },
     stop: out.stop,
     warnings: resolver.warnings,
+    undefinedLeaves: resolver.undefinedLeaves,
+    unsupportedLeaves: resolver.unsupportedLeaves,
   };
+}
+
+/** Legacy entry point: anything the parser reads, including undefined quantities, compiles; the rest throws. */
+export function compileText(text: string): CompiledText {
+  const { when, then, stop, warnings } = compileInternal(text);
+  return { when, then, stop, warnings };
+}
+
+/**
+ * Four-way classification of one rule text.
+ *  ok                  the parser understood every part
+ *  undefined_quantity  valid, but reads something the keyword table does not define: compiled with missing-fact semantics
+ *  unsupported_syntax  plausible rule whose condition wording the parser cannot read; `outcome` is already authoritative
+ *  malformed           not a rule (no decision / reason / stop statement, no condition)
+ */
+export type ClassifiedRule =
+  | { kind: 'ok'; compiled: CompiledText }
+  | { kind: 'undefined_quantity'; compiled: CompiledText; details: string[] }
+  | { kind: 'unsupported_syntax'; outcome: OutcomeParts; details: string[] }
+  | { kind: 'malformed'; details: string[] };
+
+export function classifyText(text: string): ClassifiedRule {
+  const sink: { outcome?: OutcomeParts } = {};
+  let c: Internal;
+  try {
+    c = compileInternal(text, sink);
+  } catch (e) {
+    if (e instanceof CompilationError && e.kind === 'unsupported_syntax' && sink.outcome) {
+      return { kind: 'unsupported_syntax', outcome: sink.outcome, details: [e.message] };
+    }
+    return { kind: 'malformed', details: [(e as Error).message] };
+  }
+  const compiled: CompiledText = { when: c.when, then: c.then, stop: c.stop, warnings: c.warnings };
+  if (c.unsupportedLeaves.length) {
+    return { kind: 'unsupported_syntax', outcome: { ...c.then, stop: c.stop }, details: c.unsupportedLeaves };
+  }
+  if (c.undefinedLeaves.length || hasUnknownFact(c.when)) {
+    return { kind: 'undefined_quantity', compiled, details: c.undefinedLeaves };
+  }
+  return { kind: 'ok', compiled };
+}
+
+/** True when a condition reads a fact the table does not define (e.g. a window the table lacks). */
+function hasUnknownFact(c: Condition): boolean {
+  if ('all' in c) return c.all.some(hasUnknownFact);
+  if ('any' in c) return c.any.some(hasUnknownFact);
+  if ('not' in c) return hasUnknownFact(c.not);
+  return !isKnownFact(c.fact);
 }
 
 export function compileRuleset(rs: JsonObject): CompiledRuleset {
@@ -936,7 +1018,7 @@ export function compileRuleset(rs: JsonObject): CompiledRuleset {
     } catch (e) {
       // any rule that cannot be translated fails the whole ruleset: nothing partial is ever returned
       throw e instanceof CompilationError
-        ? new CompilationError(e.message, String(r.id))
+        ? new CompilationError(e.message, String(r.id), e.kind)
         : new CompilationError(`rule ${String(r.id)}: ${(e as Error).message}`, String(r.id));
     }
     if (c.warnings.length && process.env.NW_DEBUG) console.warn(`[rule ${r.id}]`, c.warnings);

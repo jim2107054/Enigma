@@ -27,11 +27,11 @@ const invalid = (): never => {
 const isObj = (v: unknown): v is JsonObject => typeof v === 'object' && v !== null && !Array.isArray(v);
 const present = (v: unknown): boolean => v !== undefined && v !== null;
 
-const SEGMENTS = ['STUDENT', 'SALARIED', 'BUSINESS', 'ELDERLY', 'EXPAT_FAMILY', 'GENERAL'];
-const AGE_BANDS = ['18-25', '26-35', '36-45', '46-59', '60+'];
-const RAILS = ['NPSB', 'BEFTN', 'RTGS', 'INTERNAL'];
-const ENTRY_MODES = ['ONLINE', 'POS'];
-const VERDICTS = ['FRAUD', 'LEGIT'];
+export const SEGMENTS = ['STUDENT', 'SALARIED', 'BUSINESS', 'ELDERLY', 'EXPAT_FAMILY', 'GENERAL'];
+export const AGE_BANDS = ['18-25', '26-35', '36-45', '46-59', '60+'];
+export const RAILS = ['NPSB', 'BEFTN', 'RTGS', 'INTERNAL'];
+export const ENTRY_MODES = ['ONLINE', 'POS'];
+export const VERDICTS = ['FRAUD', 'LEGIT'];
 const DECISIONS = ['APPROVE', 'HOLD', 'DECLINE'];
 const REASONS = [
   'ACCOUNT_TAKEOVER',

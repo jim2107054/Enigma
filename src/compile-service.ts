@@ -1,0 +1,223 @@
+/**
+ * Hybrid rule compiler.
+ *   deterministic parser first; the model only for rules the parser classifies as unsupported_syntax.
+ *   ok / undefined_quantity use the parser's output, malformed never reaches the model.
+ * A ruleset is compiled atomically: either every enabled rule compiles or the whole ruleset fails.
+ * No transaction is ever decided here; the model only writes the `when` of a rule, and only after strict validation.
+ */
+import { createHash } from 'crypto';
+import { ClassifiedRule, classifyText, OutcomeParts } from './compiler';
+import { buildRuleset } from './evaluator';
+import { RuleLlm } from './llm/openai-client';
+import { PROMPT_VERSION } from './llm/prompt';
+import { LlmRejection, validateModelRule } from './llm/validate-output';
+import { CompiledRule, CompiledRuleset, Condition, Decision, JsonObject, Reason } from './types';
+
+export type CompileOutcome = { ok: true; ruleset: CompiledRuleset } | { ok: false; reason: string; ruleId?: string };
+
+export type RulesetPlan =
+  | { state: 'ready'; ruleset: CompiledRuleset }
+  | { state: 'failed'; reason: string; ruleId?: string }
+  /** `run` settles by `deadlineAt` (epoch ms) at the latest and never rejects. */
+  | { state: 'needs_llm'; ruleIds: string[]; run: (deadlineAt: number) => Promise<CompileOutcome> };
+
+export interface CompileServiceOptions {
+  llm: RuleLlm | null;
+  /** Per-call cap in ms (OPENAI_TIMEOUT_MS); the remaining request budget can only lower it. */
+  timeoutMs?: number;
+  cacheMax?: number;
+  now?: () => number;
+}
+
+export interface CompileStats {
+  llmCalls: number;
+  cacheHits: number;
+  cacheSize: number;
+}
+
+const normaliseText = (t: string): string => t.replace(/\s+/g, ' ').trim();
+
+interface Item {
+  id: string;
+  priority: number;
+  text: string;
+  cls: ClassifiedRule;
+}
+
+export class RuleCompileService {
+  private llm: RuleLlm | null;
+  private timeoutMs: number;
+  private cacheMax: number;
+  private now: () => number;
+  private cache = new Map<string, Condition>();
+  private inflight = new Map<string, Promise<Condition>>();
+  llmCalls = 0;
+  cacheHits = 0;
+
+  constructor(opts: CompileServiceOptions = { llm: null }) {
+    this.llm = opts.llm;
+    this.timeoutMs = opts.timeoutMs ?? 4000;
+    this.cacheMax = opts.cacheMax ?? 500;
+    this.now = opts.now ?? Date.now;
+  }
+
+  get llmEnabled(): boolean {
+    return this.llm !== null;
+  }
+
+  stats(): CompileStats {
+    return { llmCalls: this.llmCalls, cacheHits: this.cacheHits, cacheSize: this.cache.size };
+  }
+
+  cacheKey(text: string): string {
+    return createHash('sha256')
+      .update(`${this.llm?.model ?? ''}\u0000${PROMPT_VERSION}\u0000${normaliseText(text)}`)
+      .digest('hex');
+  }
+
+  /** Synchronous part: classify every enabled rule. Never touches the network. */
+  plan(rs: JsonObject): RulesetPlan {
+    const rules = rs.rules as JsonObject[];
+    const def = rs.default as { decision: Decision; reason: Reason };
+    const items: Item[] = [];
+    for (const r of rules) {
+      if (r.enabled !== true) continue; // a disabled rule is skipped completely
+      const text = String(r.text);
+      let cls: ClassifiedRule;
+      try {
+        cls = classifyText(text);
+      } catch (e) {
+        cls = { kind: 'malformed', details: [(e as Error).message] };
+      }
+      const id = String(r.id);
+      if (cls.kind === 'malformed') return { state: 'failed', reason: `rule ${id}: ${cls.details.join('; ')}`, ruleId: id };
+      items.push({ id, priority: r.priority as number, text, cls });
+    }
+    const version = String(rs.version);
+    const finish = (conds: Map<string, Condition>): CompiledRuleset => {
+      const out: CompiledRule[] = items.map((it) => {
+        if (it.cls.kind === 'ok' || it.cls.kind === 'undefined_quantity') {
+          const c = it.cls.compiled;
+          return { id: it.id, priority: it.priority, enabled: true, when: c.when, then: c.then, stop: c.stop };
+        }
+        if (it.cls.kind !== 'unsupported_syntax') throw new Error('malformed rule reached finish');
+        const o = it.cls.outcome;
+        return {
+          id: it.id,
+          priority: it.priority,
+          enabled: true,
+          when: conds.get(it.id)!,
+          then: { decision: o.decision, reason: o.reason, freeze: o.freeze },
+          stop: o.stop,
+        };
+      });
+      return buildRuleset(version, { decision: def.decision, reason: def.reason }, out);
+    };
+
+    const unsupported = items.filter((it) => it.cls.kind === 'unsupported_syntax');
+    if (unsupported.length === 0) return { state: 'ready', ruleset: finish(new Map()) };
+    if (!this.llm) {
+      const u = unsupported[0];
+      return { state: 'failed', reason: `rule ${u.id}: unsupported wording and no model configured`, ruleId: u.id };
+    }
+    return {
+      state: 'needs_llm',
+      ruleIds: unsupported.map((u) => u.id),
+      run: (deadlineAt) => this.runLlm(unsupported, deadlineAt, finish),
+    };
+  }
+
+  private async runLlm(
+    todo: Item[],
+    deadlineAt: number,
+    finish: (c: Map<string, Condition>) => CompiledRuleset,
+  ): Promise<CompileOutcome> {
+    const ctl = new AbortController();
+    const conds = new Map<string, Condition>();
+    let failure: CompileOutcome | null = null;
+    const fail = (it: Item, e: unknown): void => {
+      if (failure) return;
+      const msg = e instanceof LlmRejection ? `${e.code}: ${e.message}` : `unexpected: ${(e as Error)?.message ?? e}`;
+      failure = { ok: false, reason: `rule ${it.id}: ${msg}`, ruleId: it.id };
+      ctl.abort(); // atomic: one failure ends the others
+    };
+    // the whole ruleset gives up at the deadline whatever the network does
+    const timer = setTimeout(() => ctl.abort(), Math.max(0, deadlineAt - this.now()));
+    try {
+      await Promise.all(
+        todo.map(async (it) => {
+          try {
+            conds.set(it.id, await this.conditionFor(it, deadlineAt, ctl.signal));
+          } catch (e) {
+            fail(it, ctl.signal.aborted && !failure ? new LlmRejection('timeout', 'deadline reached') : e);
+          }
+        }),
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    if (failure) return failure;
+    return { ok: true, ruleset: finish(conds) };
+  }
+
+  private async conditionFor(it: Item, deadlineAt: number, signal: AbortSignal): Promise<Condition> {
+    const cls = it.cls;
+    if (cls.kind !== 'unsupported_syntax') throw new Error('not an unsupported rule');
+    const key = this.cacheKey(it.text);
+    const hit = this.cache.get(key);
+    if (hit) {
+      this.cache.delete(key);
+      this.cache.set(key, hit); // LRU touch
+      this.cacheHits++;
+      return hit;
+    }
+    let p = this.inflight.get(key);
+    if (!p) {
+      p = this.callModel(it.text, cls.outcome, deadlineAt, key);
+      this.inflight.set(key, p);
+      const clear = (): void => {
+        this.inflight.delete(key);
+      };
+      p.then(clear, clear);
+    }
+    // a waiter never waits past its own cancellation
+    return await new Promise<Condition>((resolve, reject) => {
+      const onAbort = (): void => reject(new LlmRejection('timeout', 'cancelled'));
+      if (signal.aborted) return onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      p!.then(
+        (c) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(c);
+        },
+        (e) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(e);
+        },
+      );
+    });
+  }
+
+  private async callModel(text: string, outcome: OutcomeParts, deadlineAt: number, key: string): Promise<Condition> {
+    const remaining = deadlineAt - this.now();
+    if (remaining <= 50) throw new LlmRejection('budget_exhausted', 'no request time left for the model');
+    const timeoutMs = Math.min(this.timeoutMs, remaining);
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    this.llmCalls++;
+    let raw: unknown;
+    try {
+      raw = await Promise.race([
+        this.llm!.compile(text, { signal: ctl.signal, timeoutMs }),
+        new Promise<never>((_, rej) => ctl.signal.addEventListener('abort', () => rej(new LlmRejection('timeout', 'model call timed out')), { once: true })),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    const when = validateModelRule(raw, text, outcome, text.replace(/[‘’ʼ]/g, "'").replace(/[“”„]/g, '"'));
+    // only fully validated results are cached
+    this.cache.set(key, when);
+    while (this.cache.size > this.cacheMax) this.cache.delete(this.cache.keys().next().value as string);
+    return when;
+  }
+}

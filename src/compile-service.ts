@@ -173,7 +173,7 @@ export class RuleCompileService {
     }
     let p = this.inflight.get(key);
     if (!p) {
-      p = this.callModel(it.text, cls.outcome, deadlineAt, key);
+      p = this.callModel(it.text, cls.outcome, deadlineAt, key, cls.confirmed ?? []);
       this.inflight.set(key, p);
       const clear = (): void => {
         this.inflight.delete(key);
@@ -198,7 +198,7 @@ export class RuleCompileService {
     });
   }
 
-  private async callModel(text: string, outcome: OutcomeParts, deadlineAt: number, key: string): Promise<Condition> {
+  private async callModel(text: string, outcome: OutcomeParts, deadlineAt: number, key: string, confirmed: readonly Condition[] = []): Promise<Condition> {
     const remaining = deadlineAt - this.now();
     if (remaining <= 50) throw new LlmRejection('budget_exhausted', 'no request time left for the model');
     const timeoutMs = Math.min(this.timeoutMs, remaining);
@@ -214,7 +214,7 @@ export class RuleCompileService {
     } finally {
       clearTimeout(timer);
     }
-    const when = validateModelRule(raw, text, outcome, text.replace(/[‘’ʼ]/g, "'").replace(/[“”„]/g, '"'));
+    const when = validateModelRule(raw, text, outcome, text.replace(/[‘’ʼ]/g, "'").replace(/[“”„]/g, '"'), confirmed);
     // only fully validated results are cached
     this.cache.set(key, when);
     while (this.cache.size > this.cacheMax) this.cache.delete(this.cache.keys().next().value as string);

@@ -5,6 +5,7 @@
 import type { OutcomeParts } from '../compiler';
 import { Condition, Json, Op } from '../types';
 import { ENUM_FACTS, isAllowedFact } from './facts';
+import { checkGrounding } from './grounding';
 import { DECISIONS, MAX_NESTING, OPS, REASON_CODES } from './schema';
 
 export class LlmRejection extends Error {
@@ -70,7 +71,7 @@ function checkScalar(fact: string, v: string | number | boolean, ctx: TextContex
 const TYPE_WORD =
   '(?:transfers?|mfs|cash-?\\s?outs?|card|bills?|logins?|log in|sim|password|device|beneficiary|salary|remittances?|verdicts?|analyst|payments?)';
 const TYPE_STATEMENT = new RegExp(
-  `\\b(?:it(?:'s| is| was)|this (?:is|was)|the (?:event|transaction|payment)(?: type)? (?:is|was)|is of type|event type|of type)\\b[^,.;]{0,40}?\\b${TYPE_WORD}`,
+  `\\b(?:it(?:'s| is| was)|this (?:is|was)|the (?:event|transaction|payment)(?: type)? (?:is|was)|is of type|event type|of type)\\b(?:(?!\\bthe case\\b|\\bthat\\b)[^,.;]){0,40}?\\b${TYPE_WORD}`,
   'i',
 );
 
@@ -134,7 +135,13 @@ function cond(v: unknown, depth: number, ctx: TextContext): Condition {
 }
 
 /** Validate the parsed model output; returns the rebuilt condition. Throws LlmRejection. */
-export function validateModelRule(raw: unknown, ruleText: string, outcome: OutcomeParts, normalisedText = ruleText): Condition {
+export function validateModelRule(
+  raw: unknown,
+  ruleText: string,
+  outcome: OutcomeParts,
+  normalisedText = ruleText,
+  confirmed: readonly Condition[] = [],
+): Condition {
   if (!isObj(raw)) throw new LlmRejection('malformed_output', 'output is not an object');
   exactKeys(raw, ['status', 'explanation', 'rule'], 'output');
   if (raw.status === 'cannot_compile') throw new LlmRejection('cannot_compile', 'model could not map the rule to the table');
@@ -148,5 +155,7 @@ export function validateModelRule(raw: unknown, ruleText: string, outcome: Outco
   if (r.decision !== outcome.decision || r.reason !== outcome.reason || r.freeze !== outcome.freeze || r.stop !== outcome.stop) {
     throw new LlmRejection('outcome_mismatch', 'model outcome differs from the deterministic outcome');
   }
-  return cond(r.when, 1, { texts: [ruleText, normalisedText] });
+  const when = cond(r.when, 1, { texts: [ruleText, normalisedText] });
+  checkGrounding(when, normalisedText, confirmed, bad);
+  return when;
 }

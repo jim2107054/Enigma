@@ -132,8 +132,11 @@ describe('local validation of model output', () => {
 
   it('accepts a valid rule and rebuilds it', () => {
     expect(ok(UNSUP_WHEN)).toEqual(UNSUP_WHEN);
-    expect(ok({ fact: 'event.memo', op: 'is_missing', value: null })).toEqual({ fact: 'event.memo', op: 'is_missing' });
-    expect(ok({ all: [UNSUP_WHEN, { not: { any: [] } }] })).toEqual({ all: [UNSUP_WHEN, { not: { any: [] } }] });
+    // the text must support what the rule says (grounding): these texts talk about a missing memo / a negated group
+    const memoText = 'If the memo is missing or null, hold it as mule activity, and keep checking the rest.';
+    expect(ok({ fact: 'event.memo', op: 'is_missing', value: null }, memoText)).toEqual({ fact: 'event.memo', op: 'is_missing' });
+    const notText = 'If the transfer amount exceeds 1000 Taka, and it is not the case that any one of an empty list of conditions is true, hold it as mule activity, and keep checking the rest.';
+    expect(ok({ all: [UNSUP_WHEN, { not: { any: [] } }] }, notText)).toEqual({ all: [UNSUP_WHEN, { not: { any: [] } }] });
   });
   it('rejects invented facts, undefined.* facts and unknown operators', () => {
     rejects(() => ok({ fact: 'f.risk_score', op: 'gt', value: 1000 }), 'invalid_rule');
@@ -157,7 +160,7 @@ describe('local validation of model output', () => {
     rejects(() => ok({ fact: 'event.memo', op: 'eq', value: 'Cash' }));
     rejects(() => ok({ fact: 'event.rail', op: 'eq', value: 'SWIFT' }));
     // published enum values may be said in plain words, so they are checked against the enum instead
-    expect(ok({ fact: 'event.rail', op: 'eq', value: 'RTGS' })).toBeTruthy();
+    expect(ok({ fact: 'event.rail', op: 'eq', value: 'RTGS' }, 'If the transfer was sent by RTGS, hold it as mule activity, and keep checking the rest.')).toBeTruthy();
     // quoted words from the text are fine
     const t = 'If the memo contains any of these, ignoring case: "Cash", hold it as mule activity, and keep checking the rest.';
     expect(validateModelRule(compiledOut({ fact: 'event.memo', op: 'contains_any', value: ['Cash'] }), t, UNSUP_OUTCOME as any)).toBeTruthy();
@@ -169,10 +172,11 @@ describe('local validation of model output', () => {
     expect(ok({ all: [type, UNSUP_WHEN] }, said)).toBeTruthy();
   });
   it('limits nesting to 5 levels', () => {
+    const text = 'If it is not the case that the transfer amount exceeds 1000 Taka, hold it as mule activity, and keep checking the rest.';
     let c: any = UNSUP_WHEN;
     for (let i = 0; i < MAX_NESTING; i++) c = { not: c };
-    expect(ok(c)).toBeTruthy();
-    rejects(() => ok({ not: c }));
+    expect(ok(c, text)).toBeTruthy();
+    rejects(() => ok({ not: c }, text));
   });
   it('strictly rejects any outcome that differs from the deterministic one', () => {
     rejects(() => ok(UNSUP_WHEN, UNSUP_TEXT, { decision: 'DECLINE' }), 'outcome_mismatch');

@@ -96,6 +96,15 @@ const EVENT_TYPE_WORDS: [RegExp, string][] = [
   [/\blogin\b/i, 'LOGIN'],
 ];
 
+/** The twelve published event types: the only values `event.type` may ever be compared with. */
+export const EVENT_TYPE_CODES: readonly string[] = [...new Set(EVENT_TYPE_WORDS.map(([, c]) => c))];
+
+/** True when the text names this event type in words ("transfer", "card payment") or by its keyword. */
+export function eventTypeStated(code: string, text: string): boolean {
+  if (text.includes(code)) return true;
+  return EVENT_TYPE_WORDS.some(([re, c]) => c === code && re.test(text));
+}
+
 // ------------------------------------------------------------------ text normalisation
 
 function normalize(s: string): string {
@@ -576,6 +585,9 @@ function resolveFeature(x: string, cmps: CmpAtom[], ctx: CmpAtom[] = cmps): stri
     return transfer ? 'f.last_memo' : 'f.last_out_memo';
   }
   if (reset && /method|\bhow\b/.test(x) && isLast) return 'f.last_reset_method';
+  // "the customer's last password reset was done by "CALL_CENTER"": the method of the PREVIOUS reset is a feature,
+  // event.method is only the current event's own method (a password reset event)
+  if (reset && isLast && !hasMinutesSince && /\b(?:done|made|performed|carried out|handled|reset)?\s*(?:by|using|via|through)\b/.test(x)) return 'f.last_reset_method';
   if (devchange && /new device|changed to|moved to|device after/.test(x) && isLast && !hasMinutesSince) return 'f.new_device';
 
   // ---- minutes since
@@ -738,6 +750,9 @@ function resolveSubject(x: string, cmps: CmpAtom[], ctx: CmpAtom[] = cmps): Subj
   }
   if (/average monthly|monthly average|avg monthly|monthly outgoing/.test(x)) return { fact: 'event.customer.avg_monthly_out' };
 
+  // ---- the event type named as a field ("the event type is "TRANSFER""); its values are checked by the caller
+  if (/\bevent type\b|\btype of (?:the )?event\b/.test(x) && strVal) return { fact: 'event.type' };
+
   // ---- event-type statements ("it's a transfer", "the event is a card payment")
   const typeStmt = /^(?:it(?:'s| is| was)|this is|the event (?:is|was)|the event type is|the transaction is)\s+(?:an?\s+)?(.+)$/.exec(x);
   if (typeStmt) {
@@ -803,8 +818,28 @@ const NUMERIC_EVENT_FIELDS = new Set([
 const QUANTITY_EVIDENCE =
   /\b(?:score|scores|rating|risk|number of|how many|count of|total|sum of|average|largest|biggest|highest|lowest|smallest|maximum|minimum|ratio|percentage|percent)\b|\b(?:minutes?|days?|hours?|times|taka)\b/;
 
+const NEGATION_CUE = /\b(?:not|never|neither|nor|none|unless|without|except|no)\b|n't\b/;
+/** Wording whose negation is part of a documented reading (the polarity of a boolean fact, "failed" logins). */
+const CONSUMED_NEGATION =
+  /\b(?:has|have|had|is|are|was|were|did|does|do)(?:n't| not)\s+(?:been\s+)?(?:paid|succe\w*|successful)\b|\bnot (?:been )?paid before\b|\bnever paid\b|\bnever been paid\b|\bnot successful\b|\bnot succeed\b/g;
+const PRONOUN_FILLER = new Set(
+  'it its it\'s was were is are has had have been be being this that they he she there one ago the a an and or but also then so did do does done minutes minute mins min'.split(' '),
+);
+
+/** A clause with no subject of its own ("it was", "and they did"): its antecedent cannot be resolved here. */
+function isPronounOnly(x: string): boolean {
+  const words = x.replace(/[^a-z0-9'\s]/g, ' ').split(/\s+/).filter(Boolean);
+  return words.every((w) => PRONOUN_FILLER.has(w) || /^\d+$/.test(w));
+}
+
+const TYPE_RESIDUAL_FILLER = new Set(
+  'it it\'s is was a an the event transaction type this that of being one kind as an'.split(' '),
+);
+
 class LeafResolver {
   warnings: string[] = [];
+  /** Leaves read with full confidence (a known fact, every word accounted for). */
+  confirmed: Condition[] = [];
   /** Leaves that read as undefined quantities (missing facts) and leaves whose wording was not understood. */
   undefinedLeaves: string[] = [];
   unsupportedLeaves: string[] = [];
@@ -838,7 +873,21 @@ class LeafResolver {
     return { text: walk(text), cmps, conds, vals };
   }
 
+  /** The wording of this leaf cannot be turned into a rule with certainty: the whole rule becomes unsupported_syntax. */
+  private reject(text: string, why: string): Condition {
+    this.warnings.push(`${why}: "${text.trim()}"`);
+    this.unsupportedLeaves.push(text.trim());
+    return { fact: undef('unrecognised'), op: 'eq', value: null } as Condition;
+  }
+
   resolve(raw: string): Condition {
+    const before = this.unsupportedLeaves.length + this.undefinedLeaves.length;
+    const c = this.resolveLeaf(raw);
+    if ('fact' in c && this.unsupportedLeaves.length + this.undefinedLeaves.length === before && isKnownFact(c.fact)) this.confirmed.push(c);
+    return c;
+  }
+
+  private resolveLeaf(raw: string): Condition {
     const ex = this.expand(raw);
     const { text, conds } = ex;
     if (conds.length) return conds[0].cond;
@@ -863,6 +912,9 @@ class LeafResolver {
 
     if (cmp?.fact) return { fact: cmp.fact, op: cmp.op, value: cmp.value };
 
+    // a clause that only says "it was ..." has no subject we can resolve: never guess (RL 1.7: every part is said)
+    if (isPronounOnly(x)) return this.reject(text, 'pronoun-only condition');
+
     const subj = resolveSubject(x, cmps, all);
     if (!subj) {
       this.warnings.push(`unrecognised condition: "${text.trim()}"`);
@@ -873,6 +925,31 @@ class LeafResolver {
       if (cmp.unit || QUANTITY_EVIDENCE.test(x)) this.undefinedLeaves.push(text.trim());
       else this.unsupportedLeaves.push(text.trim());
       return { fact: undef('unrecognised'), op: cmp.op, value: cmp.value } as Condition;
+    }
+
+    // event.type is compared only with event types, never with a value that belongs to another field
+    if (subj.fact === 'event.type') {
+      if (cmp) {
+        const v = cmp.bare ? mapBare(subj.fact, cmp.bare) : cmp.value;
+        const vs = Array.isArray(v) ? v : [v];
+        const okOp = cmp.op === 'eq' || cmp.op === 'neq' || cmp.op === 'in' || cmp.op === 'not_in';
+        if (!okOp || vs.length === 0 || !vs.every((e) => typeof e === 'string' && EVENT_TYPE_CODES.includes(e))) {
+          return this.reject(text, 'event type compared with something that is not an event type');
+        }
+      } else {
+        // "it's a transfer sent by RTGS": everything besides the event type is another condition we would drop
+        let rest = ' ' + x + ' ';
+        for (const [re] of EVENT_TYPE_WORDS) rest = rest.replace(new RegExp(re.source, 'gi'), ' ');
+        if (rest.replace(/[^a-z0-9'\s]/g, ' ').split(/\s+/).some((w) => w && !TYPE_RESIDUAL_FILLER.has(w))) {
+          return this.reject(text, 'event type said together with other wording');
+        }
+      }
+    }
+
+    // a negation the chosen reading does not consume would silently turn the rule into its opposite
+    if (!subj.bool && subj.fact !== 'event.success' && !cmp?.fact) {
+      const scrubbed = x.replace(CONSUMED_NEGATION, ' ');
+      if (NEGATION_CUE.test(scrubbed) && !(cmp && cmp.op === 'is_missing')) return this.reject(text, 'unconsumed negation');
     }
 
     if (
@@ -931,7 +1008,7 @@ interface Internal extends CompiledText {
   unsupportedLeaves: string[];
 }
 
-function compileInternal(text: string, sink?: { outcome?: OutcomeParts }): Internal {
+function compileInternal(text: string, sink?: { outcome?: OutcomeParts; confirmed?: Condition[] }): Internal {
   const m = new Masker();
   let s = normalize(text);
   s = maskQuotes(s, m);
@@ -939,7 +1016,10 @@ function compileInternal(text: string, sink?: { outcome?: OutcomeParts }): Inter
   if (sink) sink.outcome = { decision: out.decision, reason: out.reason, freeze: out.freeze, stop: out.stop };
   let cond = maskDescriptive(out.rest, m);
   cond = maskComparators(cond, m);
+  // "neither ... nor ..." is not a form of Rule Language 1.7 (not / either / both / all of / any one of are): never read it leaf by leaf
+  if (/\b(?:neither|nor)\b/i.test(cond)) throw unsupported('"neither ... nor ..." is not an official connective');
   const resolver = new LeafResolver(m);
+  if (sink) sink.confirmed = resolver.confirmed;
   const toks = lex(cond);
   let when: Condition;
   try {
@@ -974,23 +1054,24 @@ export function compileText(text: string): CompiledText {
 export type ClassifiedRule =
   | { kind: 'ok'; compiled: CompiledText }
   | { kind: 'undefined_quantity'; compiled: CompiledText; details: string[] }
-  | { kind: 'unsupported_syntax'; outcome: OutcomeParts; details: string[] }
+  /** `confirmed`: leaves the parser read with confidence; a model-written rule must still contain every one of them. */
+  | { kind: 'unsupported_syntax'; outcome: OutcomeParts; details: string[]; confirmed?: Condition[] }
   | { kind: 'malformed'; details: string[] };
 
 export function classifyText(text: string): ClassifiedRule {
-  const sink: { outcome?: OutcomeParts } = {};
+  const sink: { outcome?: OutcomeParts; confirmed?: Condition[] } = {};
   let c: Internal;
   try {
     c = compileInternal(text, sink);
   } catch (e) {
     if (e instanceof CompilationError && e.kind === 'unsupported_syntax' && sink.outcome) {
-      return { kind: 'unsupported_syntax', outcome: sink.outcome, details: [e.message] };
+      return { kind: 'unsupported_syntax', outcome: sink.outcome, details: [e.message], confirmed: sink.confirmed ?? [] };
     }
     return { kind: 'malformed', details: [(e as Error).message] };
   }
   const compiled: CompiledText = { when: c.when, then: c.then, stop: c.stop, warnings: c.warnings };
   if (c.unsupportedLeaves.length) {
-    return { kind: 'unsupported_syntax', outcome: { ...c.then, stop: c.stop }, details: c.unsupportedLeaves };
+    return { kind: 'unsupported_syntax', outcome: { ...c.then, stop: c.stop }, details: c.unsupportedLeaves, confirmed: sink.confirmed ?? [] };
   }
   if (c.undefinedLeaves.length || hasUnknownFact(c.when)) {
     return { kind: 'undefined_quantity', compiled, details: c.undefinedLeaves };

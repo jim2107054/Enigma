@@ -151,6 +151,7 @@ npm run load                              # shuffled 30-request bursts on severa
 | `NW_COMBINE` | `severity` | `severity` (default) or `first` (opt-in): how several matched rules combine; see assumptions |
 | `OPENAI_API_KEY` | unset | Key for the rule-wording translator; read from `.env.local` / `.env` (git- and docker-ignored) or the environment. Unset: parser only |
 | `OPENAI_MODEL` | unset | Model for the translator (required together with the key; no default) |
+| `OPENAI_REASONING_EFFORT` | `medium` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; an invalid value turns the model path off |
 | `OPENAI_TIMEOUT_MS` | `4000` | Per-call cap; the remaining /decide budget (7.5 s from the oldest waiting request) can only lower it |
 | `NW_LOG` | unset | `1` enables Fastify request logging |
 | `NW_DEBUG` | unset | Set to print compiler warnings about undefined quantities |

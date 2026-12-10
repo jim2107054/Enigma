@@ -3,7 +3,7 @@ import { classifyText, compileText } from '../src/compiler';
 import { RuleCompileService } from '../src/compile-service';
 import { FEATURES, BUILTIN_NAMES } from '../src/features';
 import { allowedFacts, EVENT_FIELD_ALLOWLIST } from '../src/llm/facts';
-import { OpenAiRuleLlm } from '../src/llm/openai-client';
+import { llmFromEnv, OpenAiRuleLlm } from '../src/llm/openai-client';
 import { buildInput, buildInstructions, describeFeature, FILTER_NOTES, PROMPT_VERSION } from '../src/llm/prompt';
 import { buildRuleSchema, MAX_NESTING } from '../src/llm/schema';
 import { LlmRejection, validateModelRule } from '../src/llm/validate-output';
@@ -361,5 +361,36 @@ describe('hybrid compile service', () => {
       expect((await run(svc, rules(UNSUP_TEXT.replace('1000', String(n))))).ok).toBe(true);
     }
     expect(svc.stats().cacheSize).toBe(2);
+  });
+});
+
+describe('model configuration from the environment', () => {
+  it('sends the configured model and reasoning effort, medium by default, and keys the cache by both', async () => {
+    const seen: any[] = [];
+    const client = { responses: { create: async (b: any) => (seen.push(b), { status: 'completed', output_text: JSON.stringify(compiledOut()), output: [] }) } };
+    const call = { signal: new AbortController().signal, timeoutMs: 1000 };
+    await new OpenAiRuleLlm('any-model-id', client).compile(UNSUP_TEXT, call);
+    await new OpenAiRuleLlm('any-model-id', client, 'low').compile(UNSUP_TEXT, call);
+    expect(seen.map((b) => [b.model, b.reasoning])).toEqual([['any-model-id', { effort: 'medium' }], ['any-model-id', { effort: 'low' }]]);
+    const a = new RuleCompileService({ llm: new OpenAiRuleLlm('m', client, 'low') });
+    const b = new RuleCompileService({ llm: new OpenAiRuleLlm('m', client, 'medium') });
+    expect(a.cacheKey(UNSUP_TEXT)).not.toBe(b.cacheKey(UNSUP_TEXT));
+  });
+  it('reads OPENAI_* variables; no key, no model or a bad effort turns the model path off (never another model)', () => {
+    const base = { OPENAI_API_KEY: 'k', OPENAI_MODEL: 'm', OPENAI_TIMEOUT_MS: '4000' };
+    expect(llmFromEnv(base)?.llm.model).toBe('m');
+    expect(llmFromEnv(base)?.timeoutMs).toBe(4000);
+    expect((llmFromEnv({ ...base, OPENAI_REASONING_EFFORT: 'low' })?.llm as any).cacheTag).toContain('effort=low');
+    expect(llmFromEnv({ ...base, OPENAI_MODEL: '' })).toBeNull();
+    expect(llmFromEnv({ ...base, OPENAI_API_KEY: '' })).toBeNull();
+    expect(llmFromEnv({ ...base, OPENAI_REASONING_EFFORT: 'turbo' })).toBeNull();
+  });
+  it('model access, rate-limit and server errors fail safely without retry or fallback', async () => {
+    for (const [status, text] of [[404, 'model_unavailable'], [403, 'access_denied'], [429, 'rate_limited'], [500, 'error']] as const) {
+      let calls = 0;
+      const client = { responses: { create: async () => { calls++; throw Object.assign(new Error('x'), { status, name: 'APIError' }); } } };
+      await expect(new OpenAiRuleLlm('m', client).compile(UNSUP_TEXT, { signal: new AbortController().signal, timeoutMs: 100 })).rejects.toThrow(text);
+      expect(calls).toBe(1);
+    }
   });
 });

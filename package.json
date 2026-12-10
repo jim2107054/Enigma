@@ -12,7 +12,9 @@
     "start": "node dist/server.js",
     "dev": "tsx watch src/server.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "replay": "tsx scripts/replay.ts",
+    "load": "tsx scripts/load.ts"
   },
   "dependencies": {
     "fastify": "^5.12.8"

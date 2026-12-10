@@ -154,7 +154,7 @@ export class Engine {
     if (s.timer && s.timerSeq === s.nextSeq) return;
     if (s.timer) clearTimeout(s.timer);
     s.timerSeq = s.nextSeq;
-    s.timer = setTimeout(() => this.onGap(s), s.gapMs);
+    s.timer = setTimeout(() => this.onGap(s), Math.min(s.gapMs, MAX_WAIT_MS));
   }
 
   /** The gap timeout elapsed: give up the missing seq(s) and carry on. */

@@ -84,20 +84,47 @@ is true, `any([])` is false, rules run by `(priority, id)` in code-point order, 
 stop rule that matches ends evaluation. `facts` echoes every table fact read by an enabled rule (never
 `event.*`), `null` when missing.
 
-**Assumption (not defined by the documents): several matching non-stop rules.** The final decision is the most
-severe matched decision (DECLINE > HOLD > APPROVE), `reason_codes` are the reasons of the matched rules that
-carry that decision (in evaluation order, de-duplicated, without `NONE` unless nothing else), and the account
-is frozen when the final decision is DECLINE and any matched DECLINE rule has `freeze`. Set
-`NW_COMBINE=first` to use the first matched rule's decision and reason instead.
+A rule that cannot be translated fails the whole ruleset: `422 {"error":"COMPILATION_FAILED"}` (Rule Language §1.8).
+See "Implementation assumptions" below for what counts as a failure.
 
-A rule that cannot be parsed is skipped and logged rather than answering 422, because the desk's rulesets are
-always well formed (so the expected answer is always the plain ACK).
+## Implementation assumptions
+
+Official requirements (problem statement and Rule Language) are implemented as written. The points below are **not
+defined by the documents**; they are my choices and may change if the organisers clarify.
+
+1. **Several matching rules: maximum severity.** Rules run in `(priority, id)` order and every match is recorded in
+   `matched_rules`; a matching stop rule ends evaluation. The final decision is the most severe matched decision
+   (DECLINE > HOLD > APPROVE). Documents say only "reason_codes: from the matched rules, order matters" and "final
+   decision is DECLINE and any matched DECLINE rule has freeze"; they never define the combination.
+2. **Reason codes: all matched rules.** `reason_codes` lists the reasons of every matched rule in evaluation order,
+   de-duplicated; `NONE` is dropped when another reason is present and is the only code when nothing else is
+   (problem statement: `["NONE"]` when there is nothing to report). FREEZE applies only when the final decision is
+   DECLINE and a matched DECLINE rule has `freeze` (problem statement §10.2 step 6).
+   `NW_COMBINE=first` (opt-in, never the default) takes only the first matched rule, for controlled comparison.
+3. **`received_at` is ignored in duplicate comparison.** "Same seq, same payload" does not say whether the delivery
+   timestamp counts, and it differs per delivery. A changed business field still gives `409 PAYLOAD_MISMATCH`.
+4. **Gap handling.** The configured `gap_timeout_ms` is applied once per missing seq, and a single wait or a run of
+   waits is capped at 6 s in total so that every answer stays inside the 8 s limit. The cap is my choice.
+5. **Compile failure versus undefined quantity.** A rule fails (422) when it has no readable decision, reason,
+   stop/continue statement or condition, when a part of the condition cannot be read at all, or when its logical
+   structure is malformed (the desk always states decision, reason and stop/continue, Rule Language §1.7). A
+   condition that is clearly a comparison about a quantity or window the keyword table does not define (for example
+   "risk score is 80 or more", or a 15-minute failed-login window) is **not** a failure: it compiles to an
+   undefined fact that reads as missing (Rule Language §1.6 item 5). An undefined quantity is never mapped onto a
+   known fact. Where a real quantity is worded in a way the compiler does not recognise, it is indistinguishable
+   from an undefined one; that residual risk is covered by the round-trip tests, not eliminated.
+6. **Session initialisation after a failed `SESSION_START`.** Follows Rule Language §1.8: 422, the seq is consumed,
+   the night exists with its config and accounts, and events reaching the engine get the ruleset's default. A failed
+   `RULES_UPDATE` leaves the previous ruleset active and also consumes its seq. Both replay the same 422 on a
+   duplicate. A partially compiled ruleset is never installed.
 
 ## Project structure
 
 ```
 src/        app, server, engine, validate, features, evaluator, compiler, time, types
-test/       fixture replay (Night 0), engine scenarios, compiler cases
+test/       fixture replay (Night 0), engine scenarios, compiler cases, wording variants,
+            desk-speaker round trip, 422 / duplicate / gap-timeout regression tests
+scripts/    replay.ts (Night 0 against a URL), load.ts (concurrent bursts)
 problem_set/  the released Night 0 files and PDFs
 Dockerfile  multi-stage production image
 ```
@@ -110,6 +137,8 @@ npm run dev          # tsx watch, http://localhost:8080
 npm run typecheck
 npm test             # Vitest: Night 0 replay + engine + compiler
 npm run build && npm start
+npm run replay -- http://localhost:8080   # replay Night 0 against any base URL (also the deployed one)
+npm run load                              # shuffled 30-request bursts on several concurrent nights
 ```
 
 ### Environment variables
@@ -118,9 +147,9 @@ npm run build && npm start
 |---|---|---|
 | `PORT` | `8080` | Listen port (hosts such as Render/Railway/Fly set it) |
 | `HOST` | `0.0.0.0` | Bind address |
-| `NW_COMBINE` | `severity` | `severity` or `first`: how several matched rules combine |
+| `NW_COMBINE` | `severity` | `severity` (default) or `first` (opt-in): how several matched rules combine; see assumptions |
 | `NW_LOG` | unset | `1` enables Fastify request logging |
-| `NW_DEBUG` | unset | Set to print compiler warnings for unreadable rule phrases |
+| `NW_DEBUG` | unset | Set to print compiler warnings about undefined quantities |
 
 ## API
 

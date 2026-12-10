@@ -161,7 +161,7 @@ function maskDescriptive(s: string, m: Masker): string {
 function maskComparators(s: string, m: Masker): string {
   // "all of these are met:" / "any one of these is true:" are markers, not comparisons
   s = s.replace(
-    /\b((?:all|any(?: one)?|each|at least one|one) of (?:these|the following)(?: \w+ things)?|(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+) things)\s+(?:are|is)\s+(?:all\s+)?(?:met|true|satisfied)\b/gi,
+    /\b((?:all|any(?: one)?|each|at least one|one) of (?:these|the following)(?: \w+ things)?|(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+) things)\s+(?:(?:are|is)\s+(?:all\s+)?(?:met|true|satisfied)|(?:all\s+)?(?:hold|holds|apply|applies)(?:\s+together)?)\b/gi,
     '$1',
   );
   const V = valueSrc();
@@ -207,10 +207,10 @@ function maskComparators(s: string, m: Masker): string {
   // numeric comparators
   const NUM = '(-?\\d+)';
   const U = `(?:\\s+(${UNIT}))?`;
-  const AGO = '(\\s+ago)?';
+  const AGO = '(\\s+(?:ago|old))?';
   const numCmp = (re: string, op: Op): void => {
     s = s.replace(new RegExp(re, 'gi'), (_t, n: string, unit?: string, ago?: string) =>
-      m.add({ k: 'cmp', op, value: Number(n), ago: !!ago, unit: unit?.toLowerCase() }),
+      m.add({ k: 'cmp', op, value: Number(n), ago: /ago/.test(ago ?? ''), unit: unit?.toLowerCase() }),
     );
   };
   numCmp(`\\b(?:no more than|at most)\\s+${NUM}${U}${AGO}`, 'lte');
@@ -224,7 +224,7 @@ function maskComparators(s: string, m: Masker): string {
         k: 'cmp',
         op: /more|higher|greater|older/i.test(w) ? 'gte' : 'lte',
         value: Number(n),
-        ago: !!ago,
+        ago: /ago/.test(ago ?? ''),
         unit: unit?.toLowerCase(),
       }),
   );
@@ -236,6 +236,14 @@ function maskComparators(s: string, m: Masker): string {
 }
 
 // ------------------------------------------------------------------ outcome
+
+/** The English of a rule cannot be turned into the JSON representation (answered with 422 COMPILATION_FAILED). */
+export class CompilationError extends Error {
+  constructor(message: string, readonly ruleId?: string) {
+    super(message);
+    this.name = 'CompilationError';
+  }
+}
 
 interface Outcome {
   decision: Decision;
@@ -266,6 +274,8 @@ function extractOutcome(s: string): Outcome {
     rest = rest.replace(stopRe, ' ');
   } else if (contRe.test(rest)) {
     rest = rest.replace(contRe, ' ');
+  } else {
+    throw new CompilationError('missing stop/continue statement');
   }
   let freeze = false;
   const freezeRe =
@@ -274,7 +284,7 @@ function extractOutcome(s: string): Outcome {
     freeze = true;
     rest = rest.replace(freezeRe, ' ');
   }
-  let reason: Reason = 'NONE';
+  let reason: Reason | null = null;
   for (const [re, r] of REASON_PHRASES) {
     if (re.test(rest)) {
       reason = r;
@@ -282,16 +292,19 @@ function extractOutcome(s: string): Outcome {
       break;
     }
   }
+  if (!reason) throw new CompilationError('missing reason');
   let decision: Decision | null = null;
-  const decRe =
-    /\b(approve|hold|decline)\b(?:\s+(?:it|this|that|them|the\s+\w+|this\s+\w+|that\s+\w+))?(?:\s+for\s+(?:the\s+)?(?:analysts?|review|manual review))?/i;
-  const dm = decRe.exec(rest);
+  const OBJ = '(?:it|this|that|them|the\\s+\\w+|this\\s+\\w+|that\\s+\\w+)';
+  const FOR = '(?:\\s+for\\s+(?:the\\s+)?(?:analysts?|review|manual review))?';
+  const decRe = new RegExp(`\\b(approve|hold|decline)\\s+${OBJ}${FOR}`, 'i');
+  const decBare = new RegExp(`\\b(approve|hold|decline)\\b${FOR}`, 'i');
+  const dm = decRe.exec(rest) ?? decBare.exec(rest);
   if (dm) {
     const w = dm[1].toLowerCase();
     decision = w === 'approve' ? 'APPROVE' : w === 'hold' ? 'HOLD' : 'DECLINE';
-    rest = rest.replace(decRe, ' ');
+    rest = rest.slice(0, dm.index) + ' ' + rest.slice(dm.index + dm[0].length);
   }
-  if (!decision) throw new Error('no decision in rule text');
+  if (!decision) throw new CompilationError('no decision in rule text');
   return { decision, reason, freeze: freeze && decision === 'DECLINE', stop, rest };
 }
 
@@ -299,7 +312,7 @@ function extractOutcome(s: string): Outcome {
 
 type Tok =
   | { t: 'LEAF'; text: string }
-  | { t: 'AND' | 'OR' | 'SEP' | 'BOTH' | 'EITHER' | 'NOT' | 'ANYOF' }
+  | { t: 'AND' | 'OR' | 'SEP' | 'SEMI' | 'BOTH' | 'EITHER' | 'NOT' | 'ANYOF' }
   | { t: 'ALLOF'; n?: number };
 
 const FILLER =
@@ -328,7 +341,8 @@ function lex(s: string): Tok[] {
       '(?<either>\\beither\\b)',
       '(?<and>\\band\\b)',
       '(?<or>\\bor\\b)',
-      '(?<sep>[,;:]|\\.(?=\\s|$))',
+      '(?<semi>;)',
+      '(?<sep>[,:]|\\.(?=\\s|$))',
     ].join('|'),
     'gi',
   );
@@ -356,6 +370,7 @@ function lex(s: string): Tok[] {
     else if (g.either) toks.push({ t: 'EITHER' });
     else if (g.and) toks.push({ t: 'AND' });
     else if (g.or) toks.push({ t: 'OR' });
+    else if (g.semi) toks.push({ t: 'SEMI' });
     else toks.push({ t: 'SEP' });
   }
   pushText(s.slice(last));
@@ -363,14 +378,15 @@ function lex(s: string): Tok[] {
   const out: Tok[] = [];
   for (const t of toks) {
     const prev = out[out.length - 1];
+    const isC = (x: Tok | undefined): boolean => !!x && (x.t === 'SEP' || x.t === 'AND' || x.t === 'OR' || x.t === 'SEMI');
     if (t.t === 'SEP') {
-      if (!prev || prev.t === 'SEP' || prev.t === 'AND' || prev.t === 'OR') continue;
+      if (!prev || isC(prev)) continue;
       out.push(t);
-    } else if ((t.t === 'AND' || t.t === 'OR') && prev && (prev.t === 'SEP' || prev.t === 'AND' || prev.t === 'OR')) {
-      out[out.length - 1] = t;
+    } else if ((t.t === 'AND' || t.t === 'OR' || t.t === 'SEMI') && isC(prev)) {
+      if (prev!.t !== 'SEMI') out[out.length - 1] = t;
     } else out.push(t);
   }
-  const isConn = (t: Tok | undefined): boolean => !!t && (t.t === 'SEP' || t.t === 'AND' || t.t === 'OR');
+  const isConn = (t: Tok | undefined): boolean => !!t && (t.t === 'SEP' || t.t === 'AND' || t.t === 'OR' || t.t === 'SEMI');
   while (isConn(out[out.length - 1])) out.pop();
   while (isConn(out[0])) out.shift();
   return out;
@@ -384,12 +400,12 @@ class Parser {
   ) {}
 
   parse(): Condition {
-    if (this.toks.length === 0) return { all: [] };
+    if (this.toks.length === 0) throw new CompilationError('missing condition');
     const c = this.flat();
     const extra: Condition[] = [];
     while (this.i < this.toks.length) {
       const t = this.toks[this.i];
-      if (t.t === 'AND' || t.t === 'SEP' || t.t === 'OR') this.i++;
+      if (t.t === 'AND' || t.t === 'SEP' || t.t === 'OR' || t.t === 'SEMI') this.i++;
       else extra.push(this.term());
     }
     return extra.length ? { all: [c, ...extra] } : c;
@@ -428,7 +444,7 @@ class Parser {
 
   private term(): Condition {
     const t = this.toks[this.i++];
-    if (!t) throw new Error('unexpected end of condition');
+    if (!t) throw new CompilationError('unexpected end of condition');
     switch (t.t) {
       case 'NOT':
         return { not: this.term() };
@@ -449,11 +465,22 @@ class Parser {
       case 'LEAF':
         return this.leaf(t.text);
       default:
-        throw new Error(`unexpected token ${t.t}`);
+        throw new CompilationError(`unexpected token ${t.t}`);
     }
   }
 
   private list(n: number | undefined): Condition[] {
+    // "A; B and C; D": semicolons separate whole items, each parsed as its own expression
+    const hasSemi = this.toks.slice(this.i).some((t) => t.t === 'SEMI');
+    if (hasSemi) {
+      const items: Condition[] = [this.flat()];
+      while (this.peek()?.t === 'SEMI' && (n === undefined || items.length < n)) {
+        this.i++;
+        if (this.i >= this.toks.length) break;
+        items.push(this.flat());
+      }
+      return items;
+    }
     const items: Condition[] = [this.term()];
     while (n === undefined || items.length < n) {
       const t = this.peek();
@@ -493,7 +520,7 @@ const isSim = (x: string): boolean => /\bsim\b/.test(x) && /swap|replac|change/.
 const isReset = (x: string): boolean =>
   /password reset|reset (?:of )?(?:their|the|his|her|a) password|password (?:was |had been )?reset|\breset\b/.test(x);
 const isDevChange = (x: string): boolean =>
-  /device change|changed (?:their |the |his |her )?device|moved .* device|switch(?:ed)? (?:to )?(?:a )?(?:new )?device|device (?:the customer )?(?:most recently |last |latest )?(?:changed|moved|switched) to/.test(x);
+  /device change|device (?:was |had been )?changed|changed (?:their |the |his |her )?device|moved .* device|switch(?:ed)? (?:to )?(?:a )?(?:new )?device|device (?:the customer )?(?:most recently |last |latest )?(?:changed|moved|switched) to/.test(x);
 const isOut4 = (x: string): boolean =>
   /outgoing payments?|payments? (?:going )?out|money (?:going )?out|outgoing (?:transactions?|money)/.test(x) ||
   ([isTransfer(x), isCashout(x), isCard(x), isBill(x)].filter(Boolean).length >= 3 && /payments?/.test(x));
@@ -507,7 +534,8 @@ function resolveFeature(x: string, cmps: CmpAtom[], ctx: CmpAtom[] = cmps): stri
   const N = findWindow(x);
   const hasMinutesSince =
     /minutes? (?:have )?(?:passed |elapsed )?since|minutes ago|\bago\b|time since|since the (?:last|latest|most recent)|how long/.test(x) ||
-    cmps.some((c) => c.ago);
+    cmps.some((c) => c.ago) ||
+    ctx.some((c) => /^min/.test(c.unit ?? ''));
   const incl =
     /including (?:this|the current|it)|counting (?:this|the current|it)|(?:this|the current) (?:one|event|transfer|payment|transaction)(?: also)? (?:is |are )?(?:included|counts|counted)|plus this|and this one|also counts|(?:current|this) (?:event|one) counts/.test(
       x,
@@ -543,7 +571,7 @@ function resolveFeature(x: string, cmps: CmpAtom[], ctx: CmpAtom[] = cmps): stri
   if (devchange && /new device|changed to|moved to|device after/.test(x) && isLast && !hasMinutesSince) return 'f.new_device';
 
   // ---- minutes since
-  if (hasMinutesSince && !/\bnumber of\b|how many/.test(x)) {
+  if (hasMinutesSince && !/\bnumber of (?!minutes)|how many/.test(x)) {
     if (sim) return 'f.mins_since_sim_swap';
     if (reset) return 'f.mins_since_reset';
     if (devchange) return 'f.mins_since_device_change';
@@ -632,13 +660,13 @@ const EVENT_FIELD_TABLE: [RegExp, string][] = [
   [/(?:beneficiary|saved payee)'?s? name/, 'event.beneficiary.name'],
   [/(?:beneficiary|saved payee)'?s? account|account (?:that was )?saved/, 'event.beneficiary.account_id'],
   [/merchant'?s? country|country of the merchant|merchant country/, 'event.merchant.country'],
-  [/merchant'?s? category|merchant category|what the merchant sells|kind of merchant|category of the merchant/, 'event.merchant.category'],
+  [/merchant'?s? category|merchant category|what the merchant sells|merchant sells|\bsells\b|kind of merchant|category of the merchant/, 'event.merchant.category'],
   [/\bmerchant\b/, 'event.merchant.id'],
-  [/biller|kind of bill|bill'?s? (?:category|type)|type of bill|bill category|bill kind/, 'event.biller_category'],
+  [/biller|kind of bill|bill'?s? (?:category|type)|type of bill|bill category|bill kind|bill (?:is )?for\b|paying an? .* bill/, 'event.biller_category'],
   [/\bagent\b/, 'event.agent_id'],
   [/entry mode|used online|used at a point of sale|point of sale|\bpos\b|\bonline\b|in person/, 'event.entry_mode'],
   [/source country|country the remittance|remittance (?:came )?from|sent from abroad|remittance.*country/, 'event.source_country'],
-  [/who paid the salary|salary (?:source|payer)|paid the salary|source of the salary|\bsource\b/, 'event.source'],
+  [/who paid the salary|salary (?:source|payer)|paid the salary|source of the salary|salary (?:was )?paid by|paid by|salary (?:came )?from|\bsource\b/, 'event.source'],
   [/reset method|method .*reset|reset (?:was done )?(?:by|using|via)|\bmethod\b|how the password was reset/, 'event.method'],
   [/old device|previous device|device before|former device|device (?:the customer )?moved from/, 'event.old_device_id'],
   [/new device|device after|device (?:the customer )?(?:changed|moved) to/, 'event.new_device_id'],
@@ -649,7 +677,7 @@ const EVENT_FIELD_TABLE: [RegExp, string][] = [
   [/age band|\baged\b/, 'event.customer.age_band'],
   [/(?:usual|home) (?:city|district)|home geo/, 'event.customer.home_geo'],
   [/(?:login|log in|sign in).*(?:succe|work|fail)|success|(?:succe|fail).*(?:login|log in)/, 'event.success'],
-  [/\bgeo\b|where the .*(?:was )?made|\bcity\b|district|location|\bplace\b|made (?:from|in)|\bfrom\b/, 'event.geo'],
+  [/\bgeo\b|where the .*(?:was )?made|\bcity\b|district|location|\bplace\b|made (?:from|in)|happen(?:ed)? (?:in|at)|took place|located in|\bfrom\b/, 'event.geo'],
   [/\bdevice\b/, 'event.device_id'],
   [/verdict|analyst/, 'event.verdict'],
   [/\bref\b|refers to|earlier event/, 'event.ref_seq'],
@@ -680,9 +708,8 @@ function resolveSubject(x: string, cmps: CmpAtom[], ctx: CmpAtom[] = cmps): Subj
   const feat = resolveFeature(x, cmps, ctx);
   if (feat) return { fact: feat };
   if (
-    /(?:payee|counterparty|recipient).*(?:\bnever\b|\bnew\b|first time|not paid|hasn't paid|has not paid|already paid|previously paid|paid before|has paid|have paid|been paid)|never paid|new payee|paid before|already paid|previously paid|first time/.test(
-      x,
-    ) &&
+    /(?:payee|counterparty|recipient)/.test(x) &&
+    /\bnever\b|\bnew\b|first time|not paid|hasn't paid|has not paid|already paid|previously paid|paid (?:the|this|that) (?:payee|counterparty|recipient)|paid before|has paid|have paid|been paid|paid .* before/.test(x) &&
     !/\bbank\b|\bname\b|account number|'s account/.test(x)
   ) {
     return { fact: 'counterparty.is_new', bool: true };
@@ -694,7 +721,11 @@ function resolveSubject(x: string, cmps: CmpAtom[], ctx: CmpAtom[] = cmps): Subj
   if (/(?:last|latest) (?:been )?active|inactive|\bactive\b|inactivity/.test(x) && /days?/.test(x)) {
     return { fact: 'event.customer.last_active_days' };
   }
-  if (/account/.test(x) && /opened|account age|age of the (?:customer's )?account|days old|\bold\b/.test(x) && !/payee|counterparty/.test(x)) {
+  if (
+    /account/.test(x) &&
+    (/opened|account age|age of the (?:customer's )?account|days old|\bold\b/.test(x) || (/\bdays?\b/.test(x) && !/active|first paid/.test(x))) &&
+    !/payee|counterparty/.test(x)
+  ) {
     return { fact: 'event.customer.account_age_days' };
   }
   if (/average monthly|monthly average|avg monthly|monthly outgoing/.test(x)) return { fact: 'event.customer.avg_monthly_out' };
@@ -752,13 +783,22 @@ function plainEnumValues(x: string): string[] {
   return out;
 }
 
+const NUMERIC_EVENT_FIELDS = new Set([
+  'event.amount',
+  'event.ref_seq',
+  'event.customer.last_active_days',
+  'event.customer.account_age_days',
+  'event.customer.avg_monthly_out',
+]);
+
 class LeafResolver {
   warnings: string[] = [];
   constructor(private m: Masker) {}
 
   /** Expand txt atoms back into text; collect cmp atoms in order. */
-  private expand(text: string): { text: string; cmps: CmpAtom[]; conds: CondAtom[] } {
+  private expand(text: string): { text: string; cmps: CmpAtom[]; conds: CondAtom[]; vals: Json[] } {
     const cmps: CmpAtom[] = [];
+    const vals: Json[] = [];
     const conds: CondAtom[] = [];
     const seen = new Set<number>();
     const walk = (s: string): string =>
@@ -777,14 +817,21 @@ class LeafResolver {
           conds.push(a);
           return ' ';
         }
-        return typeof a.value === 'string' ? `"${a.value}"` : String(a.value);
+        vals.push(a.value);
+        return ' ';
       });
-    return { text: walk(text), cmps, conds };
+    return { text: walk(text), cmps, conds, vals };
   }
 
   resolve(raw: string): Condition {
-    const { text, cmps: all, conds } = this.expand(raw);
+    const ex = this.expand(raw);
+    const { text, conds } = ex;
     if (conds.length) return conds[0].cond;
+    let all = ex.cmps;
+    if (all.length === 0 && ex.vals.length > 0) {
+      // a quoted value with no stated comparison ("the remittance came from "MY"") is an equality
+      all = [ex.vals.length === 1 ? { k: 'cmp', op: 'eq', value: ex.vals[0] } : { k: 'cmp', op: 'in', value: ex.vals }];
+    }
     let cmps = all;
     // definitional thresholds (big transfer >= 10000, small card <= 100) belong to the feature's name
     if (cmps.length >= 2) {
@@ -804,9 +851,21 @@ class LeafResolver {
     const subj = resolveSubject(x, cmps, all);
     if (!subj) {
       this.warnings.push(`unrecognised condition: "${text.trim()}"`);
-      return cmp
-        ? ({ fact: undef('unrecognised'), op: cmp.op, value: cmp.value } as Condition)
-        : { fact: undef('unrecognised'), op: 'eq', value: true };
+      // a recognisable comparison about an undefined quantity reads as missing (RL §1.6 item 5);
+      // text with no comparison at all is not a condition
+      if (!cmp) throw new CompilationError(`cannot read condition: "${text.trim()}"`);
+      return { fact: undef('unrecognised'), op: cmp.op, value: cmp.value } as Condition;
+    }
+
+    if (
+      cmp &&
+      subj.fact.startsWith('event.') &&
+      ['gt', 'gte', 'lt', 'lte'].includes(cmp.op) &&
+      !NUMERIC_EVENT_FIELDS.has(subj.fact)
+    ) {
+      // a quantity about a non-numeric field ("device seen on 3 or more accounts") is not that field
+      this.warnings.push(`undefined quantity: "${text.trim()}"`);
+      return { fact: undef('unrecognised'), op: cmp.op, value: cmp.value } as Condition;
     }
 
     if (cmp) {
@@ -828,8 +887,7 @@ class LeafResolver {
     }
     if (vals.length === 1) return { fact: subj.fact, op: 'eq', value: vals[0] };
     if (vals.length > 1) return { fact: subj.fact, op: 'in', value: vals };
-    this.warnings.push(`no comparator in: "${text.trim()}"`);
-    return { fact: undef('unrecognised'), op: 'eq', value: true };
+    throw new CompilationError(`no comparison in: "${text.trim()}"`);
   }
 }
 
@@ -855,11 +913,8 @@ export function compileText(text: string): CompiledText {
   try {
     when = new Parser(toks, (t) => resolver.resolve(t)).parse();
   } catch (e) {
-    const leaves = toks
-      .filter((t): t is { t: 'LEAF'; text: string } => t.t === 'LEAF')
-      .map((t) => resolver.resolve(t.text));
-    when = { all: leaves };
-    resolver.warnings.push(`structure fallback: ${(e as Error).message}`);
+    if (e instanceof CompilationError) throw e;
+    throw new CompilationError(`malformed condition structure: ${(e as Error).message}`);
   }
   return {
     when,
@@ -875,22 +930,17 @@ export function compileRuleset(rs: JsonObject): CompiledRuleset {
   const out: CompiledRule[] = [];
   for (const r of rules) {
     if (r.enabled !== true) continue; // disabled rules are skipped completely
+    let c: CompiledText;
     try {
-      const c = compileText(String(r.text));
-      if (c.warnings.length && process.env.NW_DEBUG) console.warn(`[rule ${r.id}]`, c.warnings);
-      out.push({
-        id: String(r.id),
-        priority: r.priority as number,
-        enabled: true,
-        when: c.when,
-        then: c.then,
-        stop: c.stop,
-      });
+      c = compileText(String(r.text));
     } catch (e) {
-      // Rulesets from the desk are always well-formed, so the expected answer is always the ACK: a rule
-      // we cannot read is skipped (and logged) instead of failing the whole ruleset with a 422.
-      console.warn(`[rule ${String(r.id)}] could not be compiled: ${(e as Error).message}`);
+      // any rule that cannot be translated fails the whole ruleset: nothing partial is ever returned
+      throw e instanceof CompilationError
+        ? new CompilationError(e.message, String(r.id))
+        : new CompilationError(`rule ${String(r.id)}: ${(e as Error).message}`, String(r.id));
     }
+    if (c.warnings.length && process.env.NW_DEBUG) console.warn(`[rule ${r.id}]`, c.warnings);
+    out.push({ id: String(r.id), priority: r.priority as number, enabled: true, when: c.when, then: c.then, stop: c.stop });
   }
   return buildRuleset(String(rs.version), { decision: def.decision, reason: def.reason }, out);
 }

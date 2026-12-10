@@ -154,3 +154,64 @@ describe('features (the irregular names)', () => {
     expect(c.fact.startsWith('undefined.')).toBe(true);
   });
 });
+
+describe('sentence shapes', () => {
+  it('outcome in separate sentences, condition without "if"', () => {
+    const c = compileText(
+      "The customer's SIM was swapped 60 minutes ago or less and the payee is one they have never paid before. Hold it for the analysts as an account takeover. Keep checking the rest.",
+    );
+    expect(c.when).toEqual({
+      all: [
+        { fact: 'f.mins_since_sim_swap', op: 'lte', value: 60 },
+        { fact: 'counterparty.is_new', op: 'eq', value: true },
+      ],
+    });
+    expect(c.then.decision).toBe('HOLD');
+    expect(c.stop).toBe(false);
+  });
+  it('a leading "when" group with the outcome at the end', () => {
+    const c = compileText(
+      'When either the number of earlier card payments from the same card in the 5 minutes before this one is 3 or more or the number of earlier card payments from the same card in the 15 minutes before this one is 6 or more, and the merchant\'s country is something other than "BD", decline it as card testing. Don\'t check any further rules.',
+    );
+    expect(c.when).toEqual({
+      all: [
+        {
+          any: [
+            { fact: 'f.card_cnt_5m', op: 'gte', value: 3 },
+            { fact: 'f.card_txn_15m', op: 'gte', value: 6 },
+          ],
+        },
+        { fact: 'event.merchant.country', op: 'neq', value: 'BD' },
+      ],
+    });
+    expect(c.stop).toBe(true);
+  });
+  it('"all of these hold:" is a marker, not the decision "hold"', () => {
+    const c = compileText(
+      'Decline it as a dormant reactivation, and freeze the account, and keep checking the rest, if all of these hold: the customer was last active 200 days ago or more; the amount is 60 percent or more of the customer\'s monthly average.',
+    );
+    expect(c.then).toEqual({ decision: 'DECLINE', reason: 'DORMANT_REACTIVATION', freeze: true });
+    expect(c.when).toEqual({
+      all: [
+        { fact: 'event.customer.last_active_days', op: 'gte', value: 200 },
+        { fact: 'txn.amount_pct_of_monthly_avg', op: 'gte', value: 60 },
+      ],
+    });
+  });
+  it('semicolons separate whole list items', () => {
+    const c = compileText(
+      'Hold it as a social engineering scam and keep checking the rest when any one of these is true: the memo contains any of these, ignoring case: "lottery", "gift"; the customer is aged 60 or more and the amount is 10000 Taka or more.',
+    );
+    expect(c.when).toEqual({
+      any: [
+        { fact: 'event.memo', op: 'contains_any', value: ['lottery', 'gift'] },
+        {
+          all: [
+            { fact: 'event.customer.age_band', op: 'eq', value: '60+' },
+            { fact: 'event.amount', op: 'gte', value: 10000 },
+          ],
+        },
+      ],
+    });
+  });
+});

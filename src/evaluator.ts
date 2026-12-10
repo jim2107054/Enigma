@@ -133,7 +133,7 @@ export function evaluate(
       (acc, r) => (SEVERITY[r.then.decision] > SEVERITY[acc] ? r.then.decision : acc),
       matchedRules[0].then.decision,
     );
-    contributing = matchedRules.filter((r) => r.then.decision === decision);
+    contributing = matchedRules; // reasons of every matched rule, in evaluation order
   }
   const reasons: string[] = [];
   for (const r of contributing) {

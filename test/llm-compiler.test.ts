@@ -162,6 +162,12 @@ describe('local validation of model output', () => {
     const t = 'If the memo contains any of these, ignoring case: "Cash", hold it as mule activity, and keep checking the rest.';
     expect(validateModelRule(compiledOut({ fact: 'event.memo', op: 'contains_any', value: ['Cash'] }), t, UNSUP_OUTCOME as any)).toBeTruthy();
   });
+  it('rejects an event.type condition the text does not say ("transfer amount" is only a modifier)', () => {
+    const type = { fact: 'event.type', op: 'eq', value: 'TRANSFER' };
+    rejects(() => ok({ all: [type, UNSUP_WHEN] }), 'invalid_rule');
+    const said = "If it's a transfer and the amount exceeds 1000 Taka, hold it as mule activity, and keep checking the rest.";
+    expect(ok({ all: [type, UNSUP_WHEN] }, said)).toBeTruthy();
+  });
   it('limits nesting to 5 levels', () => {
     let c: any = UNSUP_WHEN;
     for (let i = 0; i < MAX_NESTING; i++) c = { not: c };

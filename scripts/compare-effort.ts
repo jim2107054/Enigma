@@ -21,6 +21,7 @@ const CASES: { id: string; text: string; expect: unknown }[] = [
   { id: 'memo', text: T('the memo contains any of these, ignoring case: "loan", "urgent" and the amount surpasses 2000 Taka'), expect: { all: [{ fact: 'event.memo', op: 'contains_any', value: ['loan', 'urgent'] }, amt('gt', 2000)] } },
   { id: 'failed-logins', text: T('the customer failed to log in 3 or more times in the 30 minutes before this event and the amount surpasses 100 Taka'), expect: { all: [{ fact: 'f.failed_logins_30m', op: 'gte', value: 3 }, amt('gt', 100)] } },
   { id: 'rail', text: T('both the amount surpasses 5000 Taka and the transfer went over the RTGS rail'), expect: { all: [amt('gt', 5000), { fact: 'event.rail', op: 'eq', value: 'RTGS' }] } },
+  { id: 'said-type', text: T("it's a transfer and the amount surpasses 3000 Taka"), expect: { all: [{ fact: 'event.type', op: 'eq', value: 'TRANSFER' }, amt('gt', 3000)] } },
   { id: 'NEG premium (must refuse)', text: T('the amount surpasses 1000 Taka and the customer is a premium member'), expect: 'cannot_compile' },
 ];
 

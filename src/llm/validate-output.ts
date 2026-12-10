@@ -62,6 +62,18 @@ function checkScalar(fact: string, v: string | number | boolean, ctx: TextContex
   }
 }
 
+/**
+ * An event-type condition must be SAID ("it's a transfer", "the event is a card payment"). A noun used as a modifier
+ * ("the transfer amount", "transfer fees") describes the amount, it is not a condition on the event type (Rule
+ * Language §1.7: every part of the condition is said, and nothing else).
+ */
+const TYPE_WORD =
+  '(?:transfers?|mfs|cash-?\\s?outs?|card|bills?|logins?|log in|sim|password|device|beneficiary|salary|remittances?|verdicts?|analyst|payments?)';
+const TYPE_STATEMENT = new RegExp(
+  `\\b(?:it(?:'s| is| was)|this (?:is|was)|the (?:event|transaction|payment)(?: type)? (?:is|was)|is of type|event type|of type)\\b[^,.;]{0,40}?\\b${TYPE_WORD}`,
+  'i',
+);
+
 function leaf(o: Record<string, unknown>, ctx: TextContext): Condition {
   exactKeys(o, ['fact', 'op', 'value'], 'leaf');
   const { fact, op, value } = o;
@@ -69,6 +81,7 @@ function leaf(o: Record<string, unknown>, ctx: TextContext): Condition {
   if (typeof op !== 'string' || !(OPS as readonly string[]).includes(op)) bad(`unknown operator ${String(op)}`);
   const f = fact as string;
   const p = op as Op;
+  if (f === 'event.type' && !ctx.texts.some((t) => TYPE_STATEMENT.test(t))) bad('event.type is not said in the rule text');
   switch (p) {
     case 'is_missing':
       if (value !== null) bad('is_missing takes a null value');

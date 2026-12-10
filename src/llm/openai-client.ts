@@ -30,6 +30,8 @@ export interface ResponsesClient {
 
 export const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+/** Per-call cap in ms (OPENAI_TIMEOUT_MS); the remaining request budget can only lower it. */
+export const DEFAULT_TIMEOUT_MS = 6000;
 export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'medium';
 
 export function createOpenAiClient(apiKey: string, timeoutMs: number): ResponsesClient {
@@ -100,6 +102,6 @@ export function llmFromEnv(env: NodeJS.ProcessEnv = process.env): { llm: RuleLlm
     return null;
   }
   const t = Number(env.OPENAI_TIMEOUT_MS);
-  const timeoutMs = Number.isFinite(t) && t > 0 ? t : 4000;
+  const timeoutMs = Number.isFinite(t) && t > 0 ? t : DEFAULT_TIMEOUT_MS;
   return { llm: new OpenAiRuleLlm(model, createOpenAiClient(apiKey, timeoutMs), effort), timeoutMs };
 }

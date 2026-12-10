@@ -8,7 +8,7 @@
 import { createHash } from 'crypto';
 import { ClassifiedRule, classifyText, OutcomeParts } from './compiler';
 import { buildRuleset } from './evaluator';
-import { RuleLlm } from './llm/openai-client';
+import { DEFAULT_TIMEOUT_MS, RuleLlm } from './llm/openai-client';
 import { PROMPT_VERSION } from './llm/prompt';
 import { LlmRejection, validateModelRule } from './llm/validate-output';
 import { CompiledRule, CompiledRuleset, Condition, Decision, JsonObject, Reason } from './types';
@@ -56,7 +56,7 @@ export class RuleCompileService {
 
   constructor(opts: CompileServiceOptions = { llm: null }) {
     this.llm = opts.llm;
-    this.timeoutMs = opts.timeoutMs ?? 4000;
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.cacheMax = opts.cacheMax ?? 500;
     this.now = opts.now ?? Date.now;
   }

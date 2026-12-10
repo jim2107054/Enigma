@@ -6,7 +6,7 @@
  * No transaction is ever decided here; the model only writes the `when` of a rule, and only after strict validation.
  */
 import { createHash } from 'crypto';
-import { ClassifiedRule, classifyText, collapseOutsideQuotes, OutcomeParts } from './compiler';
+import { ClassifiedRule, classifyText, normalizeRuleText, OutcomeParts } from './compiler';
 import { buildRuleset } from './evaluator';
 import { DEFAULT_TIMEOUT_MS, RuleLlm } from './llm/openai-client';
 import { PROMPT_VERSION } from './llm/prompt';
@@ -40,9 +40,6 @@ export interface CompileStats {
   cacheSize: number;
 }
 
-/** Whitespace inside quoted literals is significant ("a  b" differs from "a b"), so it is kept in the cache key. */
-const normaliseText = (t: string): string => collapseOutsideQuotes(t.replace(/[“”„]/g, '"')).trim();
-
 interface Item {
   id: string;
   priority: number;
@@ -57,8 +54,6 @@ export class RuleCompileService {
   private now: () => number;
   private crossCheck: boolean;
   private cache = new Map<string, Condition>();
-  /** Cache keys of parser-readable rules the model deterministically refused (cross-check only). */
-  private refused = new Set<string>();
   private inflight = new Map<string, Promise<Condition>>();
   llmCalls = 0;
   cacheHits = 0;
@@ -81,7 +76,7 @@ export class RuleCompileService {
 
   cacheKey(text: string): string {
     return createHash('sha256')
-      .update(`${this.llm ? (this.llm.cacheTag ?? this.llm.model) : ''}\u0000${PROMPT_VERSION}\u0000${normaliseText(text)}`)
+      .update(`${this.llm ? (this.llm.cacheTag ?? this.llm.model) : ''}\u0000${PROMPT_VERSION}\u0000${normalizeRuleText(text)}`)
       .digest('hex');
   }
 
@@ -131,7 +126,7 @@ export class RuleCompileService {
       const u = unsupported[0];
       return { state: 'failed', reason: `rule ${u.id}: unsupported wording and no model configured`, ruleId: u.id };
     }
-    const todo = this.crossCheck ? items.filter((it) => it.cls.kind === 'unsupported_syntax' || !this.refused.has(this.cacheKey(it.text))) : unsupported;
+    const todo = this.crossCheck ? items : unsupported;
     if (todo.length === 0) return { state: 'ready', ruleset: finish(new Map()) };
     return {
       state: 'needs_llm',
@@ -163,8 +158,7 @@ export class RuleCompileService {
             conds.set(it.id, await this.conditionFor(it, deadlineAt, ctl.signal));
           } catch (e) {
             if (it.cls.kind === 'ok' || it.cls.kind === 'undefined_quantity') {
-              // the parser's reading is the fallback; remember a deterministic refusal so it is not asked again
-              if (e instanceof LlmRejection && !['timeout', 'budget_exhausted'].includes(e.code)) this.refused.add(this.cacheKey(it.text));
+              // Keep the parser's reading and let a later request retry the cross-check.
               return;
             }
             fail(it, ctl.signal.aborted && !failure ? new LlmRejection('timeout', 'deadline reached') : e);
@@ -240,7 +234,7 @@ export class RuleCompileService {
     } finally {
       clearTimeout(timer);
     }
-    const when = validateModelRule(raw, text, outcome, text.replace(/[‘’ʼ]/g, "'").replace(/[“”„]/g, '"'), confirmed);
+    const when = validateModelRule(raw, text, outcome, normalizeRuleText(text), confirmed);
     // only fully validated results are cached
     this.cache.set(key, when);
     while (this.cache.size > this.cacheMax) this.cache.delete(this.cache.keys().next().value as string);

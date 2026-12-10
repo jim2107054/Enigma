@@ -3050,7 +3050,7 @@
           ]
         },
         {
-          "name": "C7 — Missing sequences: one, two and three consecutive gaps (each costs one 1500 ms gap timeout)",
+          "name": "C7 — Missing sequences: one, two and three missing sequences (one 1500 ms timeout per range)",
           "description": "Implementation behaviour: each missing seq is given up after its own gap timeout, so N missing seqs cost about N x 1.5 s (never more than 6 s in total).",
           "item": [
             {
@@ -3206,7 +3206,7 @@
               "response": []
             },
             {
-              "name": "C7.4 — two missing (seq 2, 3): send seq 4, wait ≈3 s",
+              "name": "C7.4 — two missing (seq 2, 3): send seq 4, wait ≈1.5 s",
               "request": {
                 "method": "POST",
                 "header": [
@@ -3248,8 +3248,8 @@
                       "pm.test(\"matched_rules = []\", function () { pm.expect(body[\"matched_rules\"]).to.eql([]); });",
                       "pm.test(\"balance_after = 99000\", function () { pm.expect(body[\"balance_after\"]).to.eql(99000); });",
                       "pm.test(\"facts = {}\", function () { pm.expect(body[\"facts\"]).to.eql({}); });",
-                      "pm.test(\"Response time < 5500 ms\", function () { pm.expect(pm.response.responseTime).to.be.below(5500); });",
-                      "pm.test(\"Response time > 2800 ms (gap timeout waited)\", function () { pm.expect(pm.response.responseTime).to.be.above(2800); });"
+                      "pm.test(\"Response time < 3500 ms\", function () { pm.expect(pm.response.responseTime).to.be.below(3500); });",
+                      "pm.test(\"Response time > 1300 ms (gap timeout waited)\", function () { pm.expect(pm.response.responseTime).to.be.above(1300); });"
                     ]
                   }
                 }
@@ -3302,7 +3302,7 @@
               "response": []
             },
             {
-              "name": "C7.6 — three missing (seq 2, 3, 4): send seq 5, wait ≈4.5 s (still inside the 8 s limit)",
+              "name": "C7.6 — three missing (seq 2, 3, 4): send seq 5, wait ≈1.5 s",
               "request": {
                 "method": "POST",
                 "header": [
@@ -3344,8 +3344,8 @@
                       "pm.test(\"matched_rules = []\", function () { pm.expect(body[\"matched_rules\"]).to.eql([]); });",
                       "pm.test(\"balance_after = 99000\", function () { pm.expect(body[\"balance_after\"]).to.eql(99000); });",
                       "pm.test(\"facts = {}\", function () { pm.expect(body[\"facts\"]).to.eql({}); });",
-                      "pm.test(\"Response time < 7500 ms\", function () { pm.expect(pm.response.responseTime).to.be.below(7500); });",
-                      "pm.test(\"Response time > 4300 ms (gap timeout waited)\", function () { pm.expect(pm.response.responseTime).to.be.above(4300); });"
+                      "pm.test(\"Response time < 3500 ms\", function () { pm.expect(pm.response.responseTime).to.be.below(3500); });",
+                      "pm.test(\"Response time > 1300 ms (gap timeout waited)\", function () { pm.expect(pm.response.responseTime).to.be.above(1300); });"
                     ]
                   }
                 }

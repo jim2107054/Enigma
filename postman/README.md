@@ -88,7 +88,7 @@ Run folders **A → M, then O** in order with the **Collection Runner** (right-c
 | O | Compiler semantic regressions (negation, dropped conditions, value binding, password-reset facts, `neither/nor`) and the timestamp format | yes; O10-O14 accept either a correct compile (model path on) or a fail-closed 422 |
 | N | Manual helper requests | manual |
 
-Timing notes: C6, C7 and L8a intentionally wait for the 1.5 s gap timeout (C7 waits about 1.5 + 3 + 4.5 s). E1 takes about 3–6 s the first time (real OpenAI call). A whole run takes about one minute.
+Timing notes: C6, C7 and L8a intentionally wait for the 1.5 s gap timeout. Each contiguous missing range in C7 waits about 1.5 s. E1 takes about 3–6 s the first time (real OpenAI call).
 
 ### Clean run
 
@@ -170,7 +170,7 @@ These are **not** officially confirmed behaviours; the collection asserts them w
 
 1. **Several matched rules** (G2, G3, G9, G10): the spec is silent. The implementation takes the most severe decision (DECLINE > HOLD > APPROVE), reasons of all matched rules in evaluation order (deduplicated, `NONE` dropped when a real reason exists), freeze if any matched DECLINE rule says freeze. Labelled *PROVISIONAL* in the request names.
 2. **Duplicate comparison ignores `received_at`** (C4): a re-delivery whose only difference is `received_at` is replayed, not rejected.
-3. **Gap waiting** (C7): each missing seq is given up after its own gap timeout (max 6 s in total per request).
+3. **Gap waiting** (C7): consecutive missing seqs are skipped together after one gap timeout.
 4. **Timestamp format** (K1.11, O20): only `YYYY-MM-DDTHH:MM:SS+06:00` is accepted; `Z`, `+00:00`, a missing offset, fractional seconds, `T24:00:00` and impossible dates are `INVALID_FIELD`. This follows Problem Statement 7.2 ("always sent as ... +06:00", "a malformed timestamp" is `INVALID_FIELD`); K1.11 is labelled an assumption because the spec does not spell out what to do with a valid ISO offset other than `+06:00`. Night 0 uses `+06:00` only and is unaffected.
 5. **Night 0 explanation text** (M): the fixture's `explanation` is reproduced exactly, and the replay asserts it, although the spec says it is not scored.
 

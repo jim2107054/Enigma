@@ -10,6 +10,24 @@ const rulesUpdate = (session: string, seq: number, min: number, rules: unknown) 
 const start = (session: string, rules: unknown, gap = 100) => startEv(session, rules, undefined, { gap_timeout_ms: gap });
 
 describe('asynchronous compilation keeps the sequence order', () => {
+  it('does not consume a 400 seq admitted while SESSION_START is compiling', async () => {
+    const model = gate<unknown>();
+    const { app, post } = makeLlmApp(new FakeLlm(() => model.promise));
+    try {
+      const opening = post(startEv('early-invalid', rs([{ id: 'R', priority: 1, text: UNSUP_TEXT }])));
+      await sleep(10);
+      const good = transfer('early-invalid', 2, 5, 100);
+      const invalid = post({ ...good, account_id: 'A-UNKNOWN' });
+      await sleep(10);
+      model.release(compiledOut());
+      expect((await opening).status).toBe(200);
+      expect(await invalid).toEqual({ status: 400, body: { error: 'UNKNOWN_ACCOUNT' } });
+      expect((await post(good)).body.balance_after).toBe(99900);
+    } finally {
+      await app.close();
+    }
+  });
+
   it('pending SESSION_START: a later event waits, is not rejected, and runs under the compiled rules', async () => {
     const g = gate();
     const llm = new FakeLlm(async () => (await g.promise, compiledOut()));

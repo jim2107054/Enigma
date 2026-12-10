@@ -16,6 +16,33 @@ const compiled = (cond: string): any => {
 const kind = (cond: string): string => classifyText(rule(cond)).kind;
 const RTGS = { fact: 'event.rail', op: 'eq', value: 'RTGS' };
 
+describe('previously misread conditions', () => {
+  it('reads adding up as a sum and treats an unlisted transfer-only sum as missing', () => {
+    expect(compiled('the account has made outgoing payments (transfers, MFS cash-outs, card payments or bill payments) adding up to 100000 Taka or more in the 30 minutes before this one')).toEqual({
+      fact: 'f.out_sum_30m', op: 'gte', value: 100000,
+    });
+    expect(kind('the total amount of earlier transfers of the same account in the 30 minutes before this event is at least 1000 Taka')).toBe('undefined_quantity');
+  });
+
+  it('preserves quoted characters and reads the last successful sign-in', () => {
+    expect(compiled('the memo is equal to "ভাড়া  O’Neil"')).toEqual({
+      fact: 'event.memo', op: 'eq', value: 'ভাড়া  O’Neil',
+    });
+    expect(compiled('the full minutes since the last successful sign-in of the same customer are no more than 10')).toEqual({
+      fact: 'f.mins_since_login', op: 'lte', value: 10,
+    });
+  });
+
+  it('distinguishes a card-count threshold from a filter on each amount', () => {
+    expect(compiled('the number of earlier card payments on the same card in the 10 minutes before this event is 100 or less')).toEqual({
+      fact: 'f.card_count_10m', op: 'lte', value: 100,
+    });
+    expect(compiled('the number of card payments of 100 Taka or less on the same card in the 10 minutes before this event is 100 or less')).toEqual({
+      fact: 'f.small_card_10m', op: 'lte', value: 100,
+    });
+  });
+});
+
 describe('negation is never dropped', () => {
   it('"was not sent by" is unsupported, never a positive equality', () => {
     expect(kind('the transfer was not sent by RTGS')).toBe('unsupported_syntax');

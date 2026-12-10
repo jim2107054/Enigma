@@ -6,10 +6,11 @@ import { makeApp, sleep } from './helpers';
 const fx = JSON.parse(readFileSync(join(__dirname, '..', 'problem_set', 'Night_Watch_Night_0.json'), 'utf8'));
 
 describe('Night 0 replay', () => {
-  it('matches every expected delivery (status, decision, reasons, rules, actions, balance, facts)', async () => {
-    const { post } = makeApp();
+  it.each([false, true])('matches every expected delivery (reverse wave: %s)', async (reverse) => {
+    const { app, post } = makeApp();
     const deliveries: any[] = fx.deliveries;
-    const order: number[] = fx.waves[0].order;
+    const order: number[] = [...fx.waves[0].order];
+    if (reverse) order.reverse();
     let i = 0;
     while (i < deliveries.length) {
       const d = deliveries[i];
@@ -30,6 +31,7 @@ describe('Night 0 replay', () => {
         i++;
       }
     }
+    await app.close();
   });
 });
 

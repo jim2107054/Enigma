@@ -2,6 +2,7 @@ import Fastify, { FastifyInstance } from 'fastify';
 import { Engine } from './engine';
 import { RuleCompileService } from './compile-service';
 import { CombineMode } from './evaluator';
+import { stringifyExact } from './exact-json';
 
 export function buildApp(opts: { logger?: boolean; combine?: CombineMode; compiler?: RuleCompileService } = {}): { app: FastifyInstance; engine: Engine } {
   const engine = new Engine(opts.combine ?? (process.env.NW_COMBINE === 'first' ? 'first' : 'severity'), opts.compiler);
@@ -28,7 +29,7 @@ export function buildApp(opts: { logger?: boolean; combine?: CombineMode; compil
       return reply.code(400).send({ error: 'MALFORMED_JSON' });
     }
     const res = await engine.handle(parsed.value);
-    return reply.code(res.status).send(res.body);
+    return reply.code(res.status).type('application/json').send(stringifyExact(res.body));
   });
 
   app.setErrorHandler((error, _req, reply) => {

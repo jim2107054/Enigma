@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { C, ev, makeApp, rs, sleep, startEv, transfer, ts } from './helpers';
 
 const HOLD_RULE = {
@@ -57,6 +57,66 @@ describe('validation', () => {
     await start(post, 'V2');
     const r = await post({ ...transfer('V2', 2, 5, 100), surprise: { a: 1 } });
     expect(r.status).toBe(200);
+  });
+
+  it('ignores extras in replays, historical features and unrelated event fields', async () => {
+    const { post } = makeApp();
+    const text = 'If the number of earlier transfers or MFS cash-outs from the same device whose amounts are at least 10000 in the 60 minutes before this event is 1 or more, hold it as mule activity, and keep checking the rest.';
+    const opening = startEv('V-extras', rs([{ id: 'R', priority: 1, text }]));
+    const ack = await post(opening);
+    expect(await post({ ...opening, config: { ...opening.config, unused: true } })).toEqual(ack);
+    const payment = transfer('V-extras', 2, 5, 10000);
+    const first = await post(payment);
+    const counterparty = { account_id: 'X-1', bank: 'B', name: 'N', first_seen: null, extra: 1 };
+    expect(await post({ ...payment, extra: 1, counterparty })).toEqual(first);
+    const cash = ev('V-extras', 3, 'MFS_CASHOUT', 6, {
+      customer: C(), account_id: 'A-1', amount: 100, agent_id: 'AG-1', geo: 'Dhaka', device_id: 'D-1',
+    });
+    expect((await post(cash)).body).toMatchObject({ decision: 'APPROVE', facts: { 'f.dev_big_60m': null } });
+    expect((await post(ev('V-extras', 4, 'SESSION_END', 7, { memo: 23 }))).body.decision).toBe('ACK');
+  });
+
+  it('rejects SESSION_START at a later seq and accepts a valid replacement at that seq', async () => {
+    const { post } = makeApp();
+    await start(post, 'V-restart');
+    await post(transfer('V-restart', 2, 5, 100));
+    expect(await post({ ...startEv('V-restart', rs([])), seq: 3 })).toEqual({ status: 400, body: { error: 'INVALID_FIELD' } });
+    expect((await post(transfer('V-restart', 3, 6, 100))).body.balance_after).toBe(99800);
+  });
+});
+
+describe('ledger failure and precision regressions', () => {
+  it('returns an internal error without consuming the failed seq or debiting money', async () => {
+    const { post, engine } = makeApp();
+    await start(post, 'L-error');
+    const fault = vi.spyOn(engine as unknown as { onMoneyOut: () => unknown }, 'onMoneyOut');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      fault.mockImplementationOnce(() => { throw new Error('forced money processing failure'); });
+      const payment = transfer('L-error', 2, 5, 100);
+      expect(await post(payment)).toEqual({ status: 500, body: { error: 'INTERNAL' } });
+      expect((await post(payment)).body.balance_after).toBe(99900);
+    } finally {
+      fault.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it('returns an exact JSON integer when safe inputs accumulate beyond Number.MAX_SAFE_INTEGER', async () => {
+    const { app, post } = makeApp();
+    const text = 'If the available balance is at least 9007199254740991 Taka, approve it with no fraud reason, and keep checking the rest.';
+    await start(post, 'L-exact', rs([{ id: 'R', priority: 1, text }]), [
+      { account_id: 'A-1', customer_id: 'C-1', balance: Number.MAX_SAFE_INTEGER },
+    ]);
+    const credit = await app.inject({ method: 'POST', url: '/decide', payload: ev('L-exact', 2, 'SALARY_CREDIT', 5, {
+      customer: C(), account_id: 'A-1', amount: 2, source: 'Employer',
+    }) });
+    expect(credit.statusCode).toBe(200);
+    expect(credit.body).toContain('"balance_after":9007199254740993');
+    const decision = await app.inject({ method: 'POST', url: '/decide', payload: transfer('L-exact', 3, 6, 2) });
+    expect(decision.statusCode).toBe(200);
+    expect(decision.body).toContain('"account.balance":9007199254740993');
+    expect(decision.json().balance_after).toBe(Number.MAX_SAFE_INTEGER);
   });
 });
 

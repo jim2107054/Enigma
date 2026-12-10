@@ -59,9 +59,12 @@ export function featureNames(): string[] {
   return Object.keys(FEATURES);
 }
 
-/** Every keyword a compiled rule may read, sorted. Never contains `undefined.*`. */
+/** The only placeholder a model may use for a quantity absent from the published table. */
+export const MISSING_QUANTITY = 'undefined.quantity';
+
+/** Every keyword a model may emit, including the missing-quantity sentinel. */
 export function allowedFacts(): string[] {
-  return [...featureNames(), ...BUILTIN_NAMES, ...EVENT_FIELD_ALLOWLIST].sort();
+  return [...featureNames(), ...BUILTIN_NAMES, ...EVENT_FIELD_ALLOWLIST, MISSING_QUANTITY].sort();
 }
 
 const ALLOWED = new Set(allowedFacts());

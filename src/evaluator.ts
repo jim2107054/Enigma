@@ -3,10 +3,11 @@ import { FactContext, isKnownFact, resolveFact } from './features';
 
 const SEVERITY: Record<Decision, number> = { APPROVE: 0, HOLD: 1, DECLINE: 2 };
 
-const isNum = (v: unknown): v is number => typeof v === 'number';
+const isNum = (v: unknown): v is number | bigint => typeof v === 'number' || typeof v === 'bigint';
 
 /** Strict JSON-type equality: booleans are not numbers, "1" is not 1. */
 function strictEq(a: Json, b: Json): boolean {
+  if (isNum(a) && isNum(b) && typeof a !== typeof b) return a >= b && a <= b;
   return typeof a === typeof b && a === b;
 }
 
@@ -22,7 +23,7 @@ export function evalLeaf(fact: Json | undefined, op: string, value: Json | undef
     case 'eq':
       return value !== undefined && value !== null && strictEq(f, value);
     case 'neq':
-      return value !== undefined && value !== null && typeof f === typeof value && f !== value;
+      return value !== undefined && value !== null && (typeof f === typeof value || (isNum(f) && isNum(value))) && !strictEq(f, value);
     case 'gt':
       return isNum(f) && isNum(value) && f > value;
     case 'gte':

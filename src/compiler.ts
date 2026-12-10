@@ -107,13 +107,13 @@ export function eventTypeStated(code: string, text: string): boolean {
 
 // ------------------------------------------------------------------ text normalisation
 
-/** Collapse runs of whitespace outside double-quoted text; quoted text is kept exactly (RL 1.7: spacing kept). */
-export function collapseOutsideQuotes(s: string): string {
-  return s.replace(/"[^"]*"|[^"]+|"/g, (seg) => (seg.length > 1 && seg.startsWith('"') && seg.endsWith('"') ? seg : seg.replace(/\s+/g, ' ')));
-}
-
-function normalize(s: string): string {
-  return collapseOutsideQuotes(s.replace(/[‘’ʼ]/g, "'").replace(/[“”„]/g, '"')).trim();
+/** Normalize desk punctuation while preserving characters and spacing inside literal values. */
+export function normalizeRuleText(s: string): string {
+  return s.replace(/"[^"]*"|[“„][^”]*”|[^"“„]+|["“„]/g, (segment) => {
+    if (segment.length >= 2 && segment.startsWith('"') && segment.endsWith('"')) return segment;
+    if (/^[“„].*”$/s.test(segment)) return '"' + segment.slice(1, -1) + '"';
+    return segment.replace(/[‘’ʼ]/g, "'").replace(/\s+/g, ' ');
+  }).trim();
 }
 
 const WORD_NUM: Record<string, number> = {
@@ -533,7 +533,7 @@ const isTransfer = (x: string): boolean => /\btransfers?\b|transferred/.test(x);
 const isCashout = (x: string): boolean => /cash-?\s?outs?|\bmfs\b/.test(x);
 const isCard = (x: string): boolean => /\bcard\b/.test(x);
 const isBill = (x: string): boolean => /\bbills?\b/.test(x);
-const isLogin = (x: string): boolean => /\blog(?:s|ged|ging)? ?in\b|\blogins?\b|login attempts?|sign(?:s|ed)? in/.test(x);
+const isLogin = (x: string): boolean => /\blog(?:s|ged|ging)? ?in\b|\blogins?\b|login attempts?|\bsign(?:s|ed)?[- ]in\b/.test(x);
 const isFailed = (x: string): boolean =>
   /\bfail|unsuccessful|did not succeed|didn't succeed|not successful|not succeed|rejected|wrong password/.test(x);
 const isSim = (x: string): boolean => /\bsim\b/.test(x) && /swap|replac|change/.test(x);
@@ -561,7 +561,7 @@ function resolveFeature(x: string, cmps: CmpAtom[], ctx: CmpAtom[] = cmps): stri
       x,
     );
   const isMax = /largest|biggest|highest|maximum|greatest|\bmax\b/.test(x);
-  const isSum = /\btotal\b|sum of|combined|altogether|adds? up|\bsum\b/.test(x);
+  const isSum = /\btotal\b|sum of|combined|altogether|add(?:s|ing|ed)? up|\bsum\b/.test(x);
   const isDistinct = /different|distinct|unique|separate/.test(x);
   const isLast = /latest|most recent|\blast\b|previous/.test(x);
   const sim = isSim(x);
@@ -637,6 +637,7 @@ function resolveFeature(x: string, cmps: CmpAtom[], ctx: CmpAtom[] = cmps): stri
       return needWin((n) => (n === 90 ? 'f.out_new_sum_90m' : `f.out_new_sum_${n}m`));
     }
     if (out4) return needWin((n) => (n === 30 && incl ? 'f.out_sum_30m_inc' : `f.out_sum_${n}m`));
+    if (N !== null && (transfer || cashout || card || bill || login)) return undef('history_sum');
     return null;
   }
   // ---- counts
@@ -645,7 +646,7 @@ function resolveFeature(x: string, cmps: CmpAtom[], ctx: CmpAtom[] = cmps): stri
     return needWin((n) => (n === 25 ? 'f.failed_25m' : `f.failed_logins_${n}m`));
   }
   if (card && !out4) {
-    if (/small|at most 100|100 or less|no more than 100|under 100/.test(x) || ctx.some((c) => c.op === 'lte' && c.value === 100)) {
+    if (/\bsmall\b/.test(x) || (ctx.length > cmps.length && ctx.some((c) => c.op === 'lte' && c.value === 100))) {
       return needWin((n) => (n === 10 ? 'f.small_card_10m' : `f.small_card_${n}m`));
     }
     return needWin(
@@ -903,12 +904,11 @@ class LeafResolver {
     // definitional thresholds (big transfer >= 10000, small card <= 100) belong to the feature's name
     if (cmps.length >= 2) {
       const xx = lc(text);
-      cmps = cmps.filter((c) => {
-        if (/\bdevice\b/.test(xx) && c.op === 'gte' && c.value === 10000) return false;
-        if (/\bcard\b/.test(xx) && c.op === 'lte' && c.value === 100) return false;
-        return true;
-      });
-      if (cmps.length === 0) cmps = all.slice(-1);
+      const definitionIndex = all.findIndex((c) =>
+        (/\bdevice\b/.test(xx) && c.op === 'gte' && c.value === 10000) ||
+        (/\bcard\b/.test(xx) && c.op === 'lte' && c.value === 100),
+      );
+      if (definitionIndex >= 0) cmps = all.filter((_, index) => index !== definitionIndex);
     }
     const x = lc(text).replace(/\s+/g, ' ').trim();
     const cmp = cmps[0];
@@ -1013,7 +1013,7 @@ interface Internal extends CompiledText {
 
 function compileInternal(text: string, sink?: { outcome?: OutcomeParts; confirmed?: Condition[] }): Internal {
   const m = new Masker();
-  let s = normalize(text);
+  let s = normalizeRuleText(text);
   s = maskQuotes(s, m);
   const out = extractOutcome(s);
   if (sink) sink.outcome = { decision: out.decision, reason: out.reason, freeze: out.freeze, stop: out.stop };

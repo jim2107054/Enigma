@@ -80,10 +80,10 @@ describe('one registry: schema, prompt and validator share features.ts', () => {
     expect([...EVENT_FIELD_ALLOWLIST].sort()).toEqual([...PDF_EVENT_FIELDS].sort());
     expect(PDF_FEATURES.length).toBe(49);
   });
-  it('the schema enumerates exactly the allowed facts, with no undefined.* keyword', () => {
+  it('the schema enumerates exactly the allowed facts and one missing-quantity sentinel', () => {
     const facts = (JSON.stringify(buildRuleSchema()).match(/"fact":\{"type":"string","enum":(\[[^\]]*\])/) ?? [])[1];
     expect(JSON.parse(facts).sort()).toEqual(allowedFacts());
-    expect(allowedFacts().some((f) => f.startsWith('undefined.'))).toBe(false);
+    expect(allowedFacts().filter((f) => f.startsWith('undefined.'))).toEqual(['undefined.quantity']);
   });
   it('the schema is strict everywhere and allows exactly MAX_NESTING levels of groups', () => {
     const walk = (n: any): void => {
@@ -137,6 +137,15 @@ describe('local validation of model output', () => {
     expect(ok({ fact: 'event.memo', op: 'is_missing', value: null }, memoText)).toEqual({ fact: 'event.memo', op: 'is_missing' });
     const notText = 'If the transfer amount exceeds 1000 Taka, and it is not the case that any one of an empty list of conditions is true, hold it as mule activity, and keep checking the rest.';
     expect(ok({ all: [UNSUP_WHEN, { not: { any: [] } }] }, notText)).toEqual({ all: [UNSUP_WHEN, { not: { any: [] } }] });
+  });
+
+  it('preserves an undefined quantity next to a supported predicate and rejects a reversed boundary', () => {
+    const text = "If both the transfer amount exceeds 1000 Taka and the customer's risk score is missing or null, hold it as mule activity, and keep checking the rest.";
+    const missing = { fact: 'undefined.quantity', op: 'is_missing' };
+    expect(ok({ all: [UNSUP_WHEN, { ...missing, value: null }] }, text)).toEqual({ all: [UNSUP_WHEN, missing] });
+    rejects(() => ok({ ...UNSUP_WHEN, op: 'lt' }), 'invalid_rule');
+    rejects(() => ok({ ...UNSUP_WHEN, op: 'eq' }), 'invalid_rule');
+    rejects(() => ok({ ...UNSUP_WHEN, fact: 'undefined.quantity' }), 'invalid_rule');
   });
   it('rejects invented facts, undefined.* facts and unknown operators', () => {
     rejects(() => ok({ fact: 'f.risk_score', op: 'gt', value: 1000 }), 'invalid_rule');
@@ -350,6 +359,7 @@ describe('hybrid compile service', () => {
     expect(other.cacheKey(UNSUP_TEXT)).not.toBe(svc.cacheKey(UNSUP_TEXT));
     expect(svc.cacheKey(UNSUP_TEXT)).toMatch(/^[0-9a-f]{64}$/);
     expect(svc.cacheKey(UNSUP_TEXT)).not.toBe(svc.cacheKey(UNSUP_TEXT.toUpperCase()));
+    expect(svc.cacheKey('memo is "rent  O’Neil"')).not.toBe(svc.cacheKey('memo is "rent O\'Neil"'));
   });
   it('shares one in-flight call between identical concurrent rulesets', async () => {
     const g = gate();

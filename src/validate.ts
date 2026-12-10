@@ -10,7 +10,8 @@ export type ErrorCode =
   | 'UNKNOWN_ACCOUNT'
   | 'PAYLOAD_MISMATCH'
   | 'STALE_SEQ'
-  | 'COMPILATION_FAILED';
+  | 'COMPILATION_FAILED'
+  | 'INTERNAL';
 
 class Bad extends Error {
   constructor(public code: ErrorCode) {
@@ -106,9 +107,21 @@ const BLOCK_KEYS: Record<string, string[]> = {
 
 const MEMO_TYPES = new Set(['TRANSFER', 'MFS_CASHOUT']);
 
+function pick(o: JsonObject, keys: readonly string[]): JsonObject {
+  return Object.fromEntries(keys.map((key) => [key, o[key]]));
+}
+
+function cleanRuleset(o: JsonObject): JsonObject {
+  return {
+    version: o.version,
+    default: pick(o.default as JsonObject, ['decision', 'reason']),
+    rules: (o.rules as JsonObject[]).map((rule) => pick(rule, ['id', 'priority', 'enabled', 'text'])),
+  };
+}
+
 /**
  * A copy of a VALID event with only the fields the documents list for its type ("Fields not listed here are
- * ignored"): extra fields never change duplicate identity, features or facts. Config and rules are kept whole.
+ * ignored"): extra fields never change duplicate identity, features or facts.
  */
 export function cleanEvent(o: JsonObject): NwEvent {
   const out: JsonObject = {};
@@ -116,11 +129,16 @@ export function cleanEvent(o: JsonObject): NwEvent {
   for (const [k, kind] of SPECS[o.type as string]) {
     const v = o[k];
     const keys = typeof kind === 'string' ? BLOCK_KEYS[kind] : undefined;
-    if (keys && isObj(v)) {
-      const b: JsonObject = {};
-      for (const bk of keys) if (bk in v) b[bk] = v[bk];
-      out[k] = b;
-    } else out[k] = v as Json;
+    if (keys && isObj(v)) out[k] = pick(v, keys);
+    else if (kind === 'rules') out[k] = cleanRuleset(v as JsonObject);
+    else if (kind === 'config') {
+      const config = v as JsonObject;
+      out[k] = {
+        ...pick(config, ['night_start', 'night_end', 'hold_capacity_per_hour', 'gap_timeout_ms']),
+        accounts: (config.accounts as JsonObject[]).map((account) => pick(account, ['account_id', 'customer_id', 'balance'])),
+        rules: cleanRuleset(config.rules as JsonObject),
+      };
+    } else out[k] = v;
   }
   if (MEMO_TYPES.has(o.type as string) && 'memo' in o) out.memo = o.memo;
   return out as unknown as NwEvent;
@@ -219,6 +237,7 @@ export function validateEvent(body: unknown): ErrorCode | null {
     if (!EVENT_TYPES.has(o.type as string)) throw new Bad('UNKNOWN_TYPE');
     checkValue(o.session_id, 'str');
     checkValue(o.seq, 'posint');
+    if (o.type === 'SESSION_START' && o.seq !== 1) invalid();
     checkValue(o.ts, 'ts');
     checkValue(o.received_at, 'ts');
     for (const [k, kind] of SPECS[o.type as string]) checkValue(o[k], kind);

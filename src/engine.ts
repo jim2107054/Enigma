@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { RuleCompileService } from './compile-service';
 import { buildRuleset, CombineMode, evaluate } from './evaluator';
+import { exactInteger, stringifyExact } from './exact-json';
 import { FactContext, getPath, HistEntry } from './features';
 import { dhakaHourBucket, parseTs } from './time';
 import { ApiResponse, CompiledRuleset, Decision, Json, JsonObject, MONEY_IN, MONEY_OUT, NwEvent } from './types';
@@ -29,7 +30,7 @@ type Precompiled = { ruleset: CompiledRuleset } | { failed: true };
 
 interface Hold {
   account: string;
-  amount: number;
+  amount: bigint;
   internalTo: string | null;
   open: boolean;
 }
@@ -59,11 +60,12 @@ function eventHash(ev: NwEvent): string {
 }
 
 const MAX_WAIT_MS = 6000;
+const HTTP_TIMEOUT_MS = 8000;
 /** Official limit is 8 s per /decide; keep about 500 ms for serialisation and safety. */
 export const REQUEST_BUDGET_MS = 7500;
 
 export class Session {
-  accounts = new Map<string, { customerId: string; balance: number }>();
+  accounts = new Map<string, { customerId: string; balance: bigint }>();
   frozen = new Set<string>();
   ruleset: CompiledRuleset | null = null;
   holdCapacity = 0;
@@ -187,13 +189,19 @@ export class Engine {
         p.resolve(err(400, late));
         continue;
       }
+      if ((MONEY_IN.has(p.event.type) || MONEY_OUT.has(p.event.type)) && Date.now() - p.arrivedAt >= HTTP_TIMEOUT_MS) {
+        // A timed-out money event cannot affect the night's money or history.
+        s.nextSeq++;
+        p.resolve(err(504, 'INTERNAL'));
+        continue;
+      }
       let result: HttpResult;
       try {
         result = this.process(s, p.event, p.pre);
       } catch (e) {
-        // Never leave a request hanging; an internal fault is reported as a plain ACK-less 500-free result.
-        result = { status: 200, body: ACK() };
         console.error('process error', e);
+        p.resolve(err(500, 'INTERNAL'));
+        continue;
       }
       s.stored.set(p.event.seq, { ...result, hash: p.hash });
       s.nextSeq = p.event.seq + 1;
@@ -264,7 +272,7 @@ export class Engine {
     for (const a of cfg.accounts as JsonObject[]) {
       s.accounts.set(a.account_id as string, {
         customerId: a.customer_id as string,
-        balance: a.balance as number,
+        balance: BigInt(a.balance as number),
       });
     }
     s.holdCapacity = cfg.hold_capacity_per_hour as number;
@@ -290,20 +298,22 @@ export class Engine {
 
   private onMoneyIn(s: Session, ev: NwEvent): ApiResponse {
     const acct = s.accounts.get(ev.account_id as string)!;
-    acct.balance += ev.amount as number;
-    return {
+    const balance = acct.balance + BigInt(ev.amount as number);
+    const response: ApiResponse = {
       decision: 'APPROVE',
       reason_codes: ['NONE'],
       matched_rules: [],
       actions: [],
-      balance_after: acct.balance,
+      balance_after: exactInteger(balance),
       explanation: `APPROVE: ${ev.type} of ${ev.amount} credited to ${ev.account_id}; no rules apply to money coming in.`,
     };
+    acct.balance = balance;
+    return response;
   }
 
   private onMoneyOut(s: Session, ev: NwEvent, t: number): ApiResponse {
     const accountId = ev.account_id as string;
-    const amount = ev.amount as number;
+    const amount = BigInt(ev.amount as number);
     const acct = s.accounts.get(accountId)!;
 
     const system = (reason: string, why: string): ApiResponse => ({
@@ -311,7 +321,7 @@ export class Engine {
       reason_codes: [reason],
       matched_rules: [],
       actions: [],
-      balance_after: acct.balance,
+      balance_after: exactInteger(acct.balance),
       explanation: `DECLINE (${reason}): ${why}`,
     });
 
@@ -326,7 +336,7 @@ export class Engine {
       type: ev.type,
       t,
       history: s.history,
-      balanceBefore: acct.balance,
+      balanceBefore: exactInteger(acct.balance),
       confirmedFraud: s.confirmedFraud,
       isMoneyOut: true,
     };
@@ -334,64 +344,66 @@ export class Engine {
 
     let decision: Decision = r.decision;
     let reasons = r.reasons;
+    const bucket = dhakaHourBucket(t);
+    const used = s.holdUsed.get(bucket) ?? 0;
     if (decision === 'HOLD') {
-      const bucket = dhakaHourBucket(t);
-      const used = s.holdUsed.get(bucket) ?? 0;
       if (used >= s.holdCapacity) {
         decision = 'APPROVE';
         reasons = ['HOLD_CAPACITY_EXCEEDED'];
-      } else {
-        s.holdUsed.set(bucket, used + 1);
       }
     }
 
     const actions: ApiResponse['actions'] = [];
-    if (decision === 'DECLINE' && r.freeze) {
-      actions.push({ type: 'FREEZE', account_id: accountId });
-      s.frozen.add(accountId);
-    }
+    if (decision === 'DECLINE' && r.freeze) actions.push({ type: 'FREEZE', account_id: accountId });
 
     const isInternal = ev.type === 'TRANSFER' && ev.rail === 'INTERNAL';
     const receiver = isInternal ? (getPath(ev, 'counterparty.account_id') as string) : null;
-    if (decision === 'APPROVE') {
-      acct.balance -= amount;
-      if (receiver) s.accounts.get(receiver)!.balance += amount;
-    } else if (decision === 'HOLD') {
-      acct.balance -= amount;
-      s.holds.set(ev.seq, { account: accountId, amount, internalTo: receiver, open: true });
-    }
+    const recipient = receiver === null ? undefined : s.accounts.get(receiver);
+    if (receiver !== null && !recipient) throw new Error('validated INTERNAL receiver missing from ledger');
+    const balance = decision === 'DECLINE' || (decision === 'APPROVE' && acct === recipient)
+      ? acct.balance : acct.balance - amount;
 
     const factText = Object.entries(r.facts)
-      .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+      .map(([k, v]) => `${k}=${stringifyExact(v)}`)
       .join(', ');
     const by = r.matched.length ? r.matched.join(', ') : 'default';
-    return {
+    const response: ApiResponse = {
       decision,
       reason_codes: reasons,
       matched_rules: r.matched,
       actions,
-      balance_after: acct.balance,
+      balance_after: exactInteger(balance),
       facts: r.facts,
       explanation: `${decision} by ${by} (${reasons.join(', ')}); facts: ${factText || 'none'}.`,
     };
+    // Commit only after calculating the full response and resolving all account references.
+    acct.balance = balance;
+    if (decision === 'APPROVE' && recipient && recipient !== acct) recipient.balance += amount;
+    if (decision === 'HOLD') {
+      s.holdUsed.set(bucket, used + 1);
+      s.holds.set(ev.seq, { account: accountId, amount, internalTo: receiver, open: true });
+    }
+    if (actions.length > 0) s.frozen.add(accountId);
+    return response;
   }
 
   private onVerdict(s: Session, ev: NwEvent): void {
     const ref = ev.ref_seq as number;
     const target = s.bySeq.get(ref);
     if (!target) return; // never processed, given up, in the future: no effect
-    if (ev.verdict === 'FRAUD' && target.type === 'TRANSFER') {
-      const payee = getPath(target.ev, 'counterparty.account_id');
-      if (typeof payee === 'string') s.confirmedFraud.add(payee);
-    }
+    const fraud = ev.verdict === 'FRAUD';
+    const payee = fraud && target.type === 'TRANSFER' ? getPath(target.ev, 'counterparty.account_id') : undefined;
     const hold = s.holds.get(ref);
-    if (!hold || !hold.open) return;
-    hold.open = false;
-    if (ev.verdict === 'FRAUD') {
-      s.accounts.get(hold.account)!.balance += hold.amount; // release the reservation
-    } else if (hold.internalTo) {
-      s.accounts.get(hold.internalTo)!.balance += hold.amount; // captured: receiver is credited
+    if (hold?.open) {
+      const creditTo = fraud ? hold.account : hold.internalTo;
+      if (creditTo !== null) {
+        const account = s.accounts.get(creditTo);
+        if (!account) throw new Error('open hold account missing from ledger');
+        account.balance += hold.amount;
+      }
+      hold.open = false;
     }
+    if (typeof payee === 'string') s.confirmedFraud.add(payee);
   }
 
   /** Drop sessions idle for a long time (nights are short; keeps memory bounded). */

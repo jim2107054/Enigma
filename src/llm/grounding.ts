@@ -5,6 +5,7 @@
  */
 import { Condition } from '../types';
 import { eventTypeStated } from '../compiler';
+import { MISSING_QUANTITY } from './facts';
 
 /** Words (lower-case text) that must appear for a fact to belong in the rule. Every allowed fact has an entry (tested). */
 const EVIDENCE: [RegExp, RegExp][] = [
@@ -71,7 +72,7 @@ const EVIDENCE: [RegExp, RegExp][] = [
 ];
 
 export function hasEvidenceRule(fact: string): boolean {
-  return EVIDENCE.some(([re]) => re.test(fact));
+  return fact === MISSING_QUANTITY || EVIDENCE.some(([re]) => re.test(fact));
 }
 
 /** Numbers the table builds into a feature's definition ("big" device transfers, "small" card payments). */
@@ -96,6 +97,30 @@ function countNodes(c: Condition, kind: 'not'): number {
 
 const STRICT_NEGATION = /\bit(?:'s| is) not the case that\b|\bsomething other than\b|\bis not equal to\b|\bdoes not equal\b|\bis none of\b|\bis different from\b/g;
 const ANY_NEGATION = /\b(?:not|never|neither|nor|none|unless|without|except|other than|different from|no longer)\b|n't\b/;
+const MISSING_EVIDENCE = /\b(?:risk|score|rating|ratio|number of|how many|count of|total|sum|average|largest|smallest|minutes?|days?|hours?)\b/;
+const NUMERIC_BOUNDARIES = [
+  ['gte', /\b(?:at least|no less than)\s+(?:the number\s+)?(-?\d+)\b|\b(-?\d+)\s+(?:taka\s+)?or more\b/gi],
+  ['lte', /\b(?:at most|no more than)\s+(?:the number\s+)?(-?\d+)\b|\b(-?\d+)\s+(?:taka\s+)?or less\b/gi],
+  ['gt', /\b(?:exceeds?|surpasses?|greater than|more than)\s+(?:the number\s+)?(-?\d+)\b/gi],
+  ['lt', /\b(?:less than|fewer than)\s+(?:the number\s+)?(-?\d+)\b/gi],
+  ['neq', /\b(?:is not equal to|does not equal|is something other than)\s+(?:the number\s+)?(-?\d+)\b/gi],
+  ['eq', /\b(?:is equal to|equals?|is exactly)\s+(?:the number\s+)?(-?\d+)\b/gi],
+] as const;
+
+/** Associate recognizable number boundaries with their operators, consuming longer phrases first. */
+function numericBoundaries(text: string): Map<number, Set<string>> {
+  const boundaries = new Map<number, Set<string>>();
+  for (const [op, pattern] of NUMERIC_BOUNDARIES) {
+    text = text.replace(pattern, (_match, prefix, suffix) => {
+      const value = Number(prefix ?? suffix);
+      const ops = boundaries.get(value) ?? new Set<string>();
+      ops.add(op);
+      boundaries.set(value, ops);
+      return ' ';
+    });
+  }
+  return boundaries;
+}
 
 const scalarsOf = (leaves: ReturnType<typeof leavesOf>): (string | number | boolean | null)[] =>
   leaves.flatMap((l) => ('value' in l ? (Array.isArray(l.value) ? l.value : [l.value]) : [])) as (string | number | boolean | null)[];
@@ -111,12 +136,17 @@ export function checkGrounding(
   confirmed: readonly Condition[],
   bad: (msg: string) => never,
 ): void {
-  const lower = text.toLowerCase();
+  const stripped = text.replace(/"[^"]*"/g, ' ');
+  const lower = stripped.toLowerCase();
   const leaves = leavesOf(when);
   const facts = leaves.map((l) => l.fact);
 
   // 1. every fact belongs to the sentence: words naming its concept, and its window if the name carries one
   for (const f of facts) {
+    if (f === MISSING_QUANTITY) {
+      if (!MISSING_EVIDENCE.test(lower)) bad('no undefined quantity is described');
+      continue;
+    }
     const rule = EVIDENCE.find(([re]) => re.test(f));
     if (!rule) bad(`no evidence rule for ${f}`);
     else if (!rule[1].test(lower)) bad(`${f} is not supported by the words of the rule text`);
@@ -128,12 +158,12 @@ export function checkGrounding(
   const scalars = scalarsOf(leaves);
   const quoted = [...text.matchAll(/"([^"]*)"/g)].map((m) => m[1]).filter((q) => q !== '');
   for (const q of quoted) if (!scalars.includes(q)) bad(`quoted "${q}" of the rule text is not used by any condition`);
-  const stripped = text.replace(/"[^"]*"/g, ' ');
   const nums = [...stripped.matchAll(/(?<![\w.\-+])(\d+)(?![\w])(?!\s+things)/g)].map((m) => Number(m[1]));
   for (const n of nums) {
     const used =
       scalars.some((v) => v === n || (typeof v === 'string' && new RegExp(`(?<!\\d)${n}(?!\\d)`).test(v))) ||
       facts.some((f) => new RegExp(`_${n}m(?:_inc)?$`).test(f)) ||
+      (facts.includes(MISSING_QUANTITY) && new RegExp(`\\b${n}\\s+minutes?\\b`, 'i').test(stripped)) ||
       facts.some((f) => IMPLIED_NUMBERS.some(([re, v]) => re.test(f) && v === n));
     if (!used) bad(`the number ${n} of the rule text is not used by any condition`);
   }
@@ -146,6 +176,13 @@ export function checkGrounding(
   if (strict > negating) bad('a negation said in the rule text is missing from the rule');
   if (leaves.some((l) => l.op === 'is_missing') && !/\bmissing\b|\bnull\b|\babsent\b|\bnever\b|\bwithout\b|\bno\b/.test(lower)) {
     bad('is_missing is not said in the rule text');
+  }
+
+  const boundaries = numericBoundaries(stripped);
+  for (const l of leaves) {
+    if (typeof l.value !== 'number') continue;
+    const ops = boundaries.get(l.value);
+    if (ops && !ops.has(l.op)) bad(`comparison ${l.op} ${l.value} contradicts the boundary in the rule text`);
   }
 
   // 4. no extra conditions: the number of leaves is bounded by the connectives the sentence has

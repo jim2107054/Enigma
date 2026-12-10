@@ -1,5 +1,6 @@
 import { Json, JsonObject, NwEvent } from './types';
 import { dhakaDay, dhakaHour, parseDateDay } from './time';
+import { exactInteger, stringifyExact } from './exact-json';
 
 /** One processed event in the night's history (seq order). t = ts in epoch seconds. */
 export interface HistEntry {
@@ -159,7 +160,7 @@ def('f.mins_since_sim_swap', { kind: 'mins', types: ['SIM_SWAP'], key: 'customer
 def('f.tr_max_60m', { kind: 'max', types: ['TRANSFER'], key: 'account_id', window: 60, field: 'amount' });
 
 /** Strictly-typed identity for "number of different values" (values of different types differ). */
-const typedKey = (v: Json): string => `${typeof v}:${JSON.stringify(v)}`;
+const typedKey = (v: Json): string => (typeof v === 'bigint' ? 'number' : typeof v) + ':' + stringifyExact(v);
 
 /**
  * Compute a feature for the current event. `undefined` means missing.
@@ -191,12 +192,12 @@ export function computeFeature(
     case 'count':
       return cands.length;
     case 'sum': {
-      let s = 0;
+      let s = 0n;
       for (const c of cands) {
         const v = getPath(c.ev, d.field!);
-        if (typeof v === 'number') s += v;
+        if (typeof v === 'number' || typeof v === 'bigint') s += BigInt(v);
       }
-      return s;
+      return exactInteger(s);
     }
     case 'max': {
       let m: number | undefined;
@@ -232,7 +233,7 @@ export interface FactContext {
   t: number;
   history: readonly HistEntry[];
   /** Available balance of the event's account just before this event. */
-  balanceBefore: number;
+  balanceBefore: number | bigint;
   confirmedFraud: ReadonlySet<string>;
   isMoneyOut: boolean;
 }
@@ -257,7 +258,7 @@ export function computeBuiltin(name: string, c: FactContext): Json | undefined {
       const avg = getPath(ev, 'customer.avg_monthly_out');
       const a = BigInt(typeof avg === 'number' ? avg : 0);
       const den = a > 1n ? a : 1n;
-      return Number((BigInt(ev.amount) * 100n) / den);
+      return exactInteger((BigInt(ev.amount) * 100n) / den);
     }
     case 'counterparty.is_new':
       if (c.type !== 'TRANSFER') return undefined;

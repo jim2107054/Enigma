@@ -1,4 +1,4 @@
-export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+export type Json = null | boolean | number | bigint | string | Json[] | { [k: string]: Json };
 export type JsonObject = { [k: string]: Json };
 
 export type Decision = 'APPROVE' | 'HOLD' | 'DECLINE';
@@ -83,7 +83,7 @@ export interface ApiResponse {
   reason_codes: string[];
   matched_rules: string[];
   actions: { type: 'FREEZE'; account_id: string }[];
-  balance_after?: number;
+  balance_after?: number | bigint;
   facts?: Record<string, Json>;
   explanation?: string;
 }

@@ -78,7 +78,7 @@ const TYPE_STATEMENT = new RegExp(
 function leaf(o: Record<string, unknown>, ctx: TextContext): Condition {
   exactKeys(o, ['fact', 'op', 'value'], 'leaf');
   const { fact, op, value } = o;
-  if (typeof fact !== 'string' || !isAllowedFact(fact) || fact.startsWith('undefined.')) bad(`unknown fact ${String(fact)}`);
+  if (typeof fact !== 'string' || !isAllowedFact(fact)) bad(`unknown fact ${String(fact)}`);
   if (typeof op !== 'string' || !(OPS as readonly string[]).includes(op)) bad(`unknown operator ${String(op)}`);
   const f = fact as string;
   const p = op as Op;

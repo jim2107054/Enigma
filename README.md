@@ -66,9 +66,9 @@ Mobile network congestion in Byte City causes events to arrive out of order, dup
 ![Event Ordering Flow](diagrams/event_ordering_flow.png)
 
 - **Strict `seq` ordering:** Events are buffered per `session_id` and drained strictly at `seq == nextSeq`. `received_at` is never used for ordering or time windows; all windows and "minutes since" calculations use `ts`.
-- **Gap timeout & stale copies:** When `nextSeq` is missing while higher `seq` events wait, a per-session timer waits `config.gap_timeout_ms` (1500 ms), then gives up the missing `seq` and advances. Total wait per request is capped at 6 s so every response stays safely inside the 8 s HTTP timeout. A late arrival for a given-up `seq` returns `409 STALE_SEQ`.
+- **Gap timeout & stale copies:** When higher sequence numbers are buffered, a session waits `config.gap_timeout_ms` (1500 ms) for the missing range, then advances to the earliest buffered event. A late copy of any skipped event returns `409 STALE_SEQ`. The one-timer-per-range interpretation is an implementation policy.
 - **Idempotency:** Every processed `seq` stores its canonical SHA-256 payload hash (excluding `received_at`) and exact HTTP response. Duplicates replay the exact first response byte-for-byte—even after a mid-night `RULES_UPDATE`. Different payloads for the same `seq` return `409 PAYLOAD_MISMATCH`. Duplicates arriving while buffered share the pending promise.
-- **Invalid events (`400`):** Rejected statelessly without mutating state or consuming a `seq` slot.
+- **Invalid events (`400`):** Rejected without mutating ledger or history state or consuming a `seq` slot. Unknown fields are dropped before replay comparison and rule evaluation.
 
 ### Out-of-Order & Routing Behavior
 
@@ -80,19 +80,19 @@ Mobile network congestion in Byte City causes events to arrive out of order, dup
 
 ## Hybrid Rule Compiler
 
-Rules arrive as spoken English in `SESSION_START` and as full replacements in `RULES_UPDATE`. Night Watch uses a **deterministic-first hybrid compiler** so normal rules compile in microseconds while unusual phrasings are safely handled without ever hallucinating facts or outcomes.
+Rules arrive as spoken English in `SESSION_START` and as full replacements in `RULES_UPDATE`. Night Watch uses a **deterministic-first hybrid compiler**. The model can translate unusual phrasing when the parser cannot resolve it, and its output is validated before use.
 
 ![Hybrid Rule Compiler](diagrams/rule_compiler.png)
 
 1. **Deterministic classification (`classifyText`):** Every rule is classified into one of four outcomes:
    - `ok` — parsed deterministically in microseconds via masking, outcome extraction, boolean AST parsing (`all`, `any`, `not`, `both…and`, `either…or`, `N things:`), and concept-based keyword-table matching.
-   - `undefined_quantity` — clearly references a metric or window not in the keyword table; compiled to a missing fact per Rule Language §1.6 item 5 (never sent to an LLM).
+   - `undefined_quantity` — clearly references a metric or window not in the keyword table; compiled to a missing fact per Rule Language §1.6 item 5.
    - `unsupported_syntax` — outcome is valid, but condition phrasing is outside deterministic templates; routed to the OpenAI fallback if configured.
    - `malformed` — missing decision, reason, or stop/continue clause; fails immediately with `422 COMPILATION_FAILED`.
 2. **Grounded OpenAI fallback (`src/llm/`):**
    - Uses the OpenAI Responses API with strict JSON Schema Structured Outputs (`maxRetries: 0`, `store: false`), sending only the static rule-language spec and the rule text.
    - Every model output is validated deterministically against the single fact registry (`src/features.ts` + `src/llm/facts.ts`), literal grounding checks (`src/llm/grounding.ts` — every literal/threshold must appear in the rule text), max nesting ≤ 5, and exact agreement with the deterministic outcome extractor (`decision`, `reason`, `freeze`, `stop`).
-   - Any mismatch or timeout fails the ruleset atomically with `422 COMPILATION_FAILED` (leaving the previous ruleset intact on `RULES_UPDATE`, or default-only rules on `SESSION_START`).
+   - A required translation failure returns `422 COMPILATION_FAILED` atomically, leaving the old ruleset intact on `RULES_UPDATE` or using the start event's default on `SESSION_START`. Model translations use the reserved missing-fact keyword for an undefined quantity inside an otherwise valid rule.
    - Valid translations are cached by `sha256(model + promptVersion + normalizedText)`; failures are never cached.
    - Pending async compiles reserve their `seq` slot so subsequent events wait in order and never evaluate against stale rules.
    - Every transaction decision is evaluated **100% deterministically**—no model call ever occurs during transaction evaluation.
@@ -284,6 +284,7 @@ curl http://localhost:8080/health
 | `OPENAI_MODEL` | unset | OpenAI model name (required together with `OPENAI_API_KEY`) |
 | `OPENAI_REASONING_EFFORT` | `medium` | Reasoning effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` |
 | `OPENAI_TIMEOUT_MS` | `6000` | Per-call timeout cap in ms (bounded further by the 8 s `/decide` budget) |
+| `NW_CROSS_CHECK` | off | Set to `1` to also ask the configured model to review parser-readable rules. The parser result remains available if the cross-check fails. |
 | `NW_COMBINE` | `severity` | Multi-match rule combination mode: `severity` (default) or `first` |
 | `NW_LOG` | unset | Set to `1` to enable Fastify request logging |
 | `NW_DEBUG` | unset | Set to log compiler warnings for undefined quantities |
@@ -307,7 +308,7 @@ npm run load                                             # 8 concurrent nights �
 
 ### Verified Results
 
-- **Automated Unit & Integration Suite (`npm test`):** **13/13 test files passed — 431 passed, 0 failed** (covering Night 0 fixture replay, all 49 features & 8 built-ins, 168 round-trip desk-speaker tests, 79 wording variants, strict timestamps, gap timeouts, 422 atomic rollback, and mocked LLM grounding/timeout/budget tests).
+- **Local automated suite (`npm test`):** Night 0 in both delivery orders, compiler and LLM grounding regressions, strict timestamps, contiguous gap timeouts, exact ledger balances, and atomic ruleset updates.
 - **Live Night 0 Replay (`https://enigma.algo-oasis.com`):** `health 200 {"status":"ok"}` and **every delivery matched 100%**.
 - **Full Production Postman Suite (`postman/Night-Watch.production.postman_collection.json`):** **358 requests, 2,338 / 2,338 assertions passed, 0 failed, 0 errors** against `https://enigma.algo-oasis.com` (average response time: 236 ms, including live OpenAI fallback and cache verification). See `postman/README.md` for import and manual concurrency instructions.
 
@@ -320,9 +321,10 @@ In compliance with the Byte City Official Rulebook (§3.1, §4.1, §6.1, §7):
 - **AI Coding Assistants used during the round:**
   - **Claude Code** (Anthropic Claude) — used to design and implement the TypeScript engine, deterministic rule compiler, hybrid LLM integration, and automated/Postman test suites.
   - **Google Antigravity** (Google Gemini) — used for codebase review, debugging, deployment troubleshooting, Postman production setup, and documentation.
+  - **ChatGPT / Codex** — used for code and ruleset review, synthetic regression cases, Postman preparation, and local bug fixes.
 - **Runtime AI Model / API:**
-  - **OpenAI API** (via the official `openai` Node.js SDK, Responses API with Structured Outputs) — used strictly as an optional fallback translator when a spoken-English rule's condition phrasing is classified as `unsupported_syntax` by the deterministic parser.
-- All project code was written during the official competition window (10 December 2026, 6:00 PM – 10:00 PM BST). No pre-written project code was used.
+  - **OpenAI API** (via the official `openai` Node.js SDK, Responses API with Structured Outputs) — translates rules using the model configured by `OPENAI_MODEL`. The model tested locally was `gpt-6.2-sol`.
+- The preliminary competition window was 10 December 2026, 18:00–22:00 Bangladesh time. Local maintenance after the lock is separate from the submitted deployment.
 
 ---
 

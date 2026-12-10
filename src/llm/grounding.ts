@@ -21,7 +21,7 @@ const EVIDENCE: [RegExp, RegExp][] = [
   [/^f\.last_(?:out_)?memo$/, /\bmemo\b|\bnote\b|\btext\b/],
   [/^f\.(?:last_reset_method|mins_since_reset)$/, /\breset\b/],
   [/^f\.(?:mins_since_device_change|new_device)$/, /\bdevice/],
-  [/^f\.mins_since_login$/, /log(?:ged|s)? ?in|login|sign(?:s|ed)? in/],
+  [/^f\.mins_since_login$/, /log(?:ged|s)? ?in|login|sign(?:s|ed)?[- ]?in/],
   [/^f\.mins_since_sim_swap$/, /\bsim\b/],
   [/^f\.(?:mins_since_out|out_)/, /outgoing|payments?|transfer|cash-?\s?out|\bcards?\b|\bbills?\b|money out|\bsent\b|\bspent\b/],
   // ---- built-ins

@@ -107,12 +107,13 @@ export function eventTypeStated(code: string, text: string): boolean {
 
 // ------------------------------------------------------------------ text normalisation
 
+/** Collapse runs of whitespace outside double-quoted text; quoted text is kept exactly (RL 1.7: spacing kept). */
+export function collapseOutsideQuotes(s: string): string {
+  return s.replace(/"[^"]*"|[^"]+|"/g, (seg) => (seg.length > 1 && seg.startsWith('"') && seg.endsWith('"') ? seg : seg.replace(/\s+/g, ' ')));
+}
+
 function normalize(s: string): string {
-  return s
-    .replace(/[‘’ʼ]/g, "'")
-    .replace(/[“”„]/g, '"')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return collapseOutsideQuotes(s.replace(/[‘’ʼ]/g, "'").replace(/[“”„]/g, '"')).trim();
 }
 
 const WORD_NUM: Record<string, number> = {
@@ -157,6 +158,8 @@ function maskQuotes(s: string, m: Masker): string {
 /** Parenthetical remarks and kind-lists are part of a leaf's description; hide their connectives. */
 function maskDescriptive(s: string, m: Masker): string {
   s = s.replace(/\([^()]*\)/g, (t) => m.add({ k: 'txt', text: t }));
+  // "usual city or district" names one field (home_geo): its "or" is not a connective
+  s = s.replace(/\b(city|district) or (district|city)\b/gi, '$1/$2');
   const KIND =
     '(?:transfers?|mfs cash-?\\s?outs?|cash-?\\s?outs?|card payments?|card transactions?|bill payments?|logins?|password resets?|device changes?|sim swaps?)';
   const SEPR = '(?:\\s*,\\s*(?:or |and )?|\\s+(?:or|and)\\s+)';

@@ -86,6 +86,46 @@ const SPECS: Record<string, FieldSpec[]> = {
   ],
 };
 
+const CUSTOMER_FIELDS: FieldSpec[] = [
+  ['id', 'str'],
+  ['segment', e(...SEGMENTS)],
+  ['age_band', e(...AGE_BANDS)],
+  ['account_age_days', 'int'],
+  ['last_active_days', 'int'],
+  ['avg_monthly_out', 'int'],
+  ['home_geo', 'str'],
+];
+
+/** Documented keys of each nested block; anything else in a block is ignored. */
+const BLOCK_KEYS: Record<string, string[]> = {
+  customer: CUSTOMER_FIELDS.map(([k]) => k),
+  counterparty: ['account_id', 'bank', 'name', 'first_seen'],
+  merchant: ['id', 'category', 'country'],
+  beneficiary: ['account_id', 'bank', 'name'],
+};
+
+const MEMO_TYPES = new Set(['TRANSFER', 'MFS_CASHOUT']);
+
+/**
+ * A copy of a VALID event with only the fields the documents list for its type ("Fields not listed here are
+ * ignored"): extra fields never change duplicate identity, features or facts. Config and rules are kept whole.
+ */
+export function cleanEvent(o: JsonObject): NwEvent {
+  const out: JsonObject = {};
+  for (const k of ['session_id', 'seq', 'type', 'ts', 'received_at']) out[k] = o[k];
+  for (const [k, kind] of SPECS[o.type as string]) {
+    const v = o[k];
+    const keys = typeof kind === 'string' ? BLOCK_KEYS[kind] : undefined;
+    if (keys && isObj(v)) {
+      const b: JsonObject = {};
+      for (const bk of keys) if (bk in v) b[bk] = v[bk];
+      out[k] = b;
+    } else out[k] = v as Json;
+  }
+  if (MEMO_TYPES.has(o.type as string) && 'memo' in o) out.memo = o.memo;
+  return out as unknown as NwEvent;
+}
+
 function checkValue(v: Json | undefined, kind: Kind): void {
   if (!present(v)) missing();
   if (typeof kind === 'object') {
@@ -109,15 +149,7 @@ function checkValue(v: Json | undefined, kind: Kind): void {
       if (typeof v !== 'boolean') invalid();
       return;
     case 'customer':
-      return checkBlock(v, [
-        ['id', 'str'],
-        ['segment', e(...SEGMENTS)],
-        ['age_band', e(...AGE_BANDS)],
-        ['account_age_days', 'int'],
-        ['last_active_days', 'int'],
-        ['avg_monthly_out', 'int'],
-        ['home_geo', 'str'],
-      ]);
+      return checkBlock(v, CUSTOMER_FIELDS);
     case 'merchant':
       return checkBlock(v, [['id', 'str'], ['category', 'str'], ['country', 'str']]);
     case 'beneficiary':
@@ -190,8 +222,9 @@ export function validateEvent(body: unknown): ErrorCode | null {
     checkValue(o.ts, 'ts');
     checkValue(o.received_at, 'ts');
     for (const [k, kind] of SPECS[o.type as string]) checkValue(o[k], kind);
-    // memo is optional (absent or null) but must be a string when present.
-    if (present(o.memo) && typeof o.memo !== 'string') invalid();
+    // memo (transfers and MFS cash-outs only) is optional (absent or null) but must be a string when present;
+    // on any other event type it is not a listed field and is ignored.
+    if (MEMO_TYPES.has(o.type as string) && present(o.memo) && typeof o.memo !== 'string') invalid();
     return null;
   } catch (err) {
     if (err instanceof Bad) return err.code;

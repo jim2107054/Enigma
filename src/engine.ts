@@ -4,7 +4,7 @@ import { buildRuleset, CombineMode, evaluate } from './evaluator';
 import { FactContext, getPath, HistEntry } from './features';
 import { dhakaHourBucket, parseTs } from './time';
 import { ApiResponse, CompiledRuleset, Decision, Json, JsonObject, MONEY_IN, MONEY_OUT, NwEvent } from './types';
-import { ErrorCode, validateEvent } from './validate';
+import { cleanEvent, ErrorCode, validateEvent } from './validate';
 
 export interface HttpResult {
   status: number;
@@ -98,7 +98,8 @@ export class Engine {
     const arrivedAt = Date.now();
     const code = validateEvent(body);
     if (code) return err(400, code);
-    const ev = body as NwEvent;
+    // fields the documents do not list for this event type are ignored everywhere (identity, features, facts)
+    const ev = cleanEvent(body as JsonObject);
 
     let s = this.sessions.get(ev.session_id);
     if (!s) {
@@ -180,10 +181,15 @@ export class Engine {
       const p = s.pending.get(s.nextSeq);
       if (!p || p.compiling) break; // a reserved slot waiting for compilation is never skipped
       s.pending.delete(s.nextSeq);
+      const late = p.recheckAccounts ? this.checkAccounts(s, p.event) : null;
+      if (late) {
+        // a 400 changes nothing and does not take its seq's turn: not stored, next_seq not advanced
+        p.resolve(err(400, late));
+        continue;
+      }
       let result: HttpResult;
       try {
-        const late = p.recheckAccounts ? this.checkAccounts(s, p.event) : null;
-        result = late ? err(400, late) : this.process(s, p.event, p.pre);
+        result = this.process(s, p.event, p.pre);
       } catch (e) {
         // Never leave a request hanging; an internal fault is reported as a plain ACK-less 500-free result.
         result = { status: 200, body: ACK() };
@@ -221,14 +227,8 @@ export class Engine {
       this.drain(s);
       return;
     }
-    const minPending = Math.min(...s.pending.keys());
-    const oldest = s.pending.get(minPending)!;
-    if (Date.now() - oldest.arrivedAt >= MAX_WAIT_MS) {
-      // Keep every response inside the 8 s limit: give up the whole run of missing seqs.
-      s.nextSeq = minPending;
-    } else {
-      s.nextSeq += 1;
-    }
+    // One gap timeout per run of missing seqs: give up every missing seq below the earliest waiting event at once.
+    s.nextSeq = Math.min(...s.pending.keys());
     this.drain(s);
   }
 

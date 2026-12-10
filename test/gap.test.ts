@@ -7,7 +7,7 @@ async function begin(post: any, id: string, gap: number) {
 }
 const timed = async <T,>(p: Promise<T>, t0: number) => ({ r: await p, ms: Date.now() - t0 });
 
-describe('gap timeout: per missing seq, capped', () => {
+describe('gap timeout: one per run of missing seqs, capped', () => {
   it('one missing seq waits about one gap', async () => {
     const { post } = makeApp();
     await begin(post, 'G1', 300);
@@ -17,23 +17,26 @@ describe('gap timeout: per missing seq, capped', () => {
     expect(ms).toBeGreaterThanOrEqual(250);
     expect(ms).toBeLessThan(900);
   });
-  it('two consecutive missing seqs wait about two gaps', async () => {
+  it('two consecutive missing seqs are given up together after one gap', async () => {
     const { post } = makeApp();
     await begin(post, 'G2', 250);
     const t0 = Date.now();
     const { r, ms } = await timed(post(transfer('G2', 4, 5, 100)), t0);
     expect(r.status).toBe(200);
-    expect(ms).toBeGreaterThanOrEqual(450);
-    expect(ms).toBeLessThan(1200);
+    expect(ms).toBeGreaterThanOrEqual(200);
+    expect(ms).toBeLessThan(450);
   });
-  it('three consecutive missing seqs wait about three gaps', async () => {
+  it('three consecutive missing seqs are given up together; a late copy of the last one is STALE_SEQ', async () => {
     const { post } = makeApp();
     await begin(post, 'G3', 250);
     const t0 = Date.now();
     const { r, ms } = await timed(post(transfer('G3', 5, 5, 100)), t0);
     expect(r.status).toBe(200);
-    expect(ms).toBeGreaterThanOrEqual(700);
-    expect(ms).toBeLessThan(1600);
+    expect(ms).toBeGreaterThanOrEqual(200);
+    expect(ms).toBeLessThan(450);
+    const late = await post(transfer('G3', 4, 4, 100));
+    expect(late.status).toBe(409);
+    expect(late.body).toEqual({ error: 'STALE_SEQ' });
   });
   it('late arrival inside the window: both answered, in seq order, without waiting out the gap', async () => {
     const { post } = makeApp();

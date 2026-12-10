@@ -61,6 +61,14 @@ function collectFacts(c: Condition, out: string[], seen: Set<string>): void {
   }
 }
 
+/** Compare by Unicode code point (not UTF-16 code unit, which misorders characters above U+FFFF). */
+function cmpCodePoints(a: string, b: string): number {
+  const x = Array.from(a, (c) => c.codePointAt(0)!);
+  const y = Array.from(b, (c) => c.codePointAt(0)!);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return x.length - y.length;
+}
+
 /** Order enabled rules by (priority, id code point) and list the facts they read. */
 export function buildRuleset(
   version: string,
@@ -69,7 +77,7 @@ export function buildRuleset(
 ): CompiledRuleset {
   const ordered = rules
     .filter((r) => r.enabled)
-    .sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    .sort((a, b) => a.priority - b.priority || cmpCodePoints(a.id, b.id));
   const names: string[] = [];
   const seen = new Set<string>();
   for (const r of ordered) collectFacts(r.when, names, seen);

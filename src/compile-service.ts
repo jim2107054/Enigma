@@ -6,7 +6,7 @@
  * No transaction is ever decided here; the model only writes the `when` of a rule, and only after strict validation.
  */
 import { createHash } from 'crypto';
-import { ClassifiedRule, classifyText, OutcomeParts } from './compiler';
+import { ClassifiedRule, classifyText, collapseOutsideQuotes, OutcomeParts } from './compiler';
 import { buildRuleset } from './evaluator';
 import { DEFAULT_TIMEOUT_MS, RuleLlm } from './llm/openai-client';
 import { PROMPT_VERSION } from './llm/prompt';
@@ -27,6 +27,11 @@ export interface CompileServiceOptions {
   timeoutMs?: number;
   cacheMax?: number;
   now?: () => number;
+  /**
+   * Also send rules the parser read (ok / undefined_quantity) to the model. A validated model reading is used; if the
+   * model refuses, fails or runs out of time, the parser's reading is kept, so this never causes a 422 by itself.
+   */
+  crossCheck?: boolean;
 }
 
 export interface CompileStats {
@@ -35,7 +40,8 @@ export interface CompileStats {
   cacheSize: number;
 }
 
-const normaliseText = (t: string): string => t.replace(/\s+/g, ' ').trim();
+/** Whitespace inside quoted literals is significant ("a  b" differs from "a b"), so it is kept in the cache key. */
+const normaliseText = (t: string): string => collapseOutsideQuotes(t.replace(/[“”„]/g, '"')).trim();
 
 interface Item {
   id: string;
@@ -49,7 +55,10 @@ export class RuleCompileService {
   private timeoutMs: number;
   private cacheMax: number;
   private now: () => number;
+  private crossCheck: boolean;
   private cache = new Map<string, Condition>();
+  /** Cache keys of parser-readable rules the model deterministically refused (cross-check only). */
+  private refused = new Set<string>();
   private inflight = new Map<string, Promise<Condition>>();
   llmCalls = 0;
   cacheHits = 0;
@@ -59,6 +68,7 @@ export class RuleCompileService {
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.cacheMax = opts.cacheMax ?? 500;
     this.now = opts.now ?? Date.now;
+    this.crossCheck = opts.crossCheck ?? false;
   }
 
   get llmEnabled(): boolean {
@@ -98,7 +108,8 @@ export class RuleCompileService {
       const out: CompiledRule[] = items.map((it) => {
         if (it.cls.kind === 'ok' || it.cls.kind === 'undefined_quantity') {
           const c = it.cls.compiled;
-          return { id: it.id, priority: it.priority, enabled: true, when: c.when, then: c.then, stop: c.stop };
+          // cross-check: a validated model reading replaces the parser's; otherwise the parser's reading stands
+          return { id: it.id, priority: it.priority, enabled: true, when: conds.get(it.id) ?? c.when, then: c.then, stop: c.stop };
         }
         if (it.cls.kind !== 'unsupported_syntax') throw new Error('malformed rule reached finish');
         const o = it.cls.outcome;
@@ -115,15 +126,17 @@ export class RuleCompileService {
     };
 
     const unsupported = items.filter((it) => it.cls.kind === 'unsupported_syntax');
-    if (unsupported.length === 0) return { state: 'ready', ruleset: finish(new Map()) };
     if (!this.llm) {
+      if (unsupported.length === 0) return { state: 'ready', ruleset: finish(new Map()) };
       const u = unsupported[0];
       return { state: 'failed', reason: `rule ${u.id}: unsupported wording and no model configured`, ruleId: u.id };
     }
+    const todo = this.crossCheck ? items.filter((it) => it.cls.kind === 'unsupported_syntax' || !this.refused.has(this.cacheKey(it.text))) : unsupported;
+    if (todo.length === 0) return { state: 'ready', ruleset: finish(new Map()) };
     return {
       state: 'needs_llm',
-      ruleIds: unsupported.map((u) => u.id),
-      run: (deadlineAt) => this.runLlm(unsupported, deadlineAt, finish),
+      ruleIds: todo.map((u) => u.id),
+      run: (deadlineAt) => this.runLlm(todo, deadlineAt, finish),
     };
   }
 
@@ -149,6 +162,11 @@ export class RuleCompileService {
           try {
             conds.set(it.id, await this.conditionFor(it, deadlineAt, ctl.signal));
           } catch (e) {
+            if (it.cls.kind === 'ok' || it.cls.kind === 'undefined_quantity') {
+              // the parser's reading is the fallback; remember a deterministic refusal so it is not asked again
+              if (e instanceof LlmRejection && !['timeout', 'budget_exhausted'].includes(e.code)) this.refused.add(this.cacheKey(it.text));
+              return;
+            }
             fail(it, ctl.signal.aborted && !failure ? new LlmRejection('timeout', 'deadline reached') : e);
           }
         }),
@@ -162,7 +180,15 @@ export class RuleCompileService {
 
   private async conditionFor(it: Item, deadlineAt: number, signal: AbortSignal): Promise<Condition> {
     const cls = it.cls;
-    if (cls.kind !== 'unsupported_syntax') throw new Error('not an unsupported rule');
+    let outcome: OutcomeParts;
+    let confirmed: Condition[] = [];
+    if (cls.kind === 'unsupported_syntax') {
+      outcome = cls.outcome;
+      confirmed = cls.confirmed ?? [];
+    } else if (cls.kind === 'ok' || cls.kind === 'undefined_quantity') {
+      // cross-check: the parser's leaves are not forced on the model (they may be the very mistake being checked)
+      outcome = { decision: cls.compiled.then.decision, reason: cls.compiled.then.reason, freeze: !!cls.compiled.then.freeze, stop: cls.compiled.stop };
+    } else throw new Error('malformed rule reached the model');
     const key = this.cacheKey(it.text);
     const hit = this.cache.get(key);
     if (hit) {
@@ -173,7 +199,7 @@ export class RuleCompileService {
     }
     let p = this.inflight.get(key);
     if (!p) {
-      p = this.callModel(it.text, cls.outcome, deadlineAt, key, cls.confirmed ?? []);
+      p = this.callModel(it.text, outcome, deadlineAt, key, confirmed);
       this.inflight.set(key, p);
       const clear = (): void => {
         this.inflight.delete(key);

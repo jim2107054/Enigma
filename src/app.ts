@@ -18,6 +18,8 @@ export function buildApp(opts: { logger?: boolean; combine?: CombineMode; compil
     }
   });
 
+  app.get('/', async () => 'Enigma , Server is running');
+
   app.get('/health', async () => ({ status: 'ok' }));
 
   app.post('/decide', async (req, reply) => {

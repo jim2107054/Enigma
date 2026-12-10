@@ -4,7 +4,7 @@ Files in this folder:
 
 | File | Purpose |
 |---|---|
-| `Night-Watch.postman_collection.json` | The collection **Night Watch — Complete API Testing** (14 folders, 358 requests, about 2,100 assertions) |
+| `Night-Watch.postman_collection.json` | The collection **Night Watch — Complete API Testing** (15 folders, 402 requests, about 2,330 assertions) |
 | `Night-Watch.postman_environment.json` | The environment **Night Watch — Local** (`baseUrl`, `sessionId`, `accountId`, `customerId`, `lastSeq`, `manualSeq`) |
 | `README.md` | This guide |
 
@@ -64,7 +64,7 @@ Every request URL is `{{baseUrl}}/...`.
 
 ## E. Execution order
 
-Run folders **A → M** in order with the **Collection Runner** (right-click the collection → *Run collection*; keep *Persist responses* off; do **not** enable "Run in parallel"). Or run one folder at a time.
+Run folders **A → M, then O** in order with the **Collection Runner** (right-click the collection → *Run collection*; keep *Persist responses* off; do **not** enable "Run in parallel"). Or run one folder at a time.
 
 * Every flow (sub-folder) generates **fresh session ids** in the pre-request script of its first request (`sid_*` collection variables), so independent flows never collide and the whole collection **can be re-run without restarting the server**. Restart only if you want a pristine state.
 * Inside a flow the requests are **stateful and ordered**: run the flow top to bottom. Running a single request out of order (for example, a `seq 3` before its flow's `seq 2`) can legitimately return `409 STALE_SEQ` or wait for a gap timeout.
@@ -85,6 +85,7 @@ Run folders **A → M** in order with the **Collection Runner** (right-click the
 | K | Hold capacity per Dhaka hour | yes |
 | L | One request per documented error code | yes |
 | M | Night 0, complete replay with the official expected responses | yes |
+| O | Compiler semantic regressions (negation, dropped conditions, value binding, password-reset facts, `neither/nor`) and the timestamp format | yes; O10-O14 accept either a correct compile (model path on) or a fail-closed 422 |
 | N | Manual helper requests | manual |
 
 Timing notes: C6, C7 and L8a intentionally wait for the 1.5 s gap timeout (C7 waits about 1.5 + 3 + 4.5 s). E1 takes about 3–6 s the first time (real OpenAI call). A whole run takes about one minute.
@@ -170,17 +171,10 @@ These are **not** officially confirmed behaviours; the collection asserts them w
 1. **Several matched rules** (G2, G3, G9, G10): the spec is silent. The implementation takes the most severe decision (DECLINE > HOLD > APPROVE), reasons of all matched rules in evaluation order (deduplicated, `NONE` dropped when a real reason exists), freeze if any matched DECLINE rule says freeze. Labelled *PROVISIONAL* in the request names.
 2. **Duplicate comparison ignores `received_at`** (C4): a re-delivery whose only difference is `received_at` is replayed, not rejected.
 3. **Gap waiting** (C7): each missing seq is given up after its own gap timeout (max 6 s in total per request).
-4. **UTC-offset timestamps** (K1.11): rejected as `INVALID_FIELD`; the spec says timestamps are always `+06:00`.
+4. **Timestamp format** (K1.11, O20): only `YYYY-MM-DDTHH:MM:SS+06:00` is accepted; `Z`, `+00:00`, a missing offset, fractional seconds, `T24:00:00` and impossible dates are `INVALID_FIELD`. This follows Problem Statement 7.2 ("always sent as ... +06:00", "a malformed timestamp" is `INVALID_FIELD`); K1.11 is labelled an assumption because the spec does not spell out what to do with a valid ISO offset other than `+06:00`. Night 0 uses `+06:00` only and is unaffected.
 5. **Night 0 explanation text** (M): the fixture's `explanation` is reproduced exactly, and the replay asserts it, although the spec says it is not scored.
 
-Observations found while choosing test wordings (parser behaviour outside the §1.7 conventions, **not asserted** in the collection, **no code was changed**):
-
-* `the transfer was not sent by RTGS` compiles to `rail eq "RTGS"` (the negation is lost). The spec's wording for not-equal is "is not equal to" / "is something other than", which is handled correctly (D06).
-* `it is a transfer sent by RTGS` keeps only the event-type test; the rail condition is dropped.
-* `the event is a salary credit whose source is "ACME Ltd"` compiles to `event.type eq "ACME Ltd"`.
-* `neither … nor …` and `the customer's last password reset was done by "X" and it was 30 minutes ago or less` read a missing fact for part of the rule.
-
-Because the parser is only graded on hidden wording, these are worth a look before the deadline.
+Parser observations from the semantic audit were **fixed** (see folder O): `the transfer was not sent by RTGS` (negation lost), `it is a transfer sent by RTGS` (rail dropped), `... whose source is "ACME Ltd"` (bound to `event.type`), `neither ... nor ...` and a pronoun-only leaf (`... and it was 30 minutes ago or less`) are now `unsupported_syntax` (model fallback, or `422` when the model path is off or refuses), and the method of the *last* password reset maps to `f.last_reset_method`. Known limitation: wording outside Rule Language 1.7 may now answer `422` where it used to compile (wrongly) in silence.
 
 ## What was and was not verified when this package was created
 
@@ -188,6 +182,6 @@ Because the parser is only graded on hidden wording, these are worth a look befo
 |---|---|
 | Collection and environment are valid Postman v2.1 JSON | Verified (parsed; imported and executed by Newman, which uses the same collection format) |
 | Imported into the Postman desktop app | **Not verified** (Postman is not available in the build environment) |
-| All 358 requests executed against the real local server, including the real OpenAI calls of E1/E2/E7 | Verified with Newman (see the final report; 0 failed assertions) |
+| All 402 requests executed against the real local server, including the real OpenAI calls of E1/E2/E7 and O10-O14 | Verified with Newman (0 failed assertions) |
 | Assertions can fail | Verified by mutation (changed expected values → failures) |
 | Manual concurrency scenarios G.1–G.5 | **Not executed**, they need hand-timed sends in Postman; the automated parallel equivalents C5/C8/C9/C10/E7/M were executed |

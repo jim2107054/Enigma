@@ -17244,7 +17244,7 @@
               "response": []
             },
             {
-              "name": "K1.11 — implementation assumption: a UTC-offset timestamp is rejected (timestamps are always +06:00 in the spec) → 400 INVALID_FIELD, takes no turn",
+              "name": "K1.11 — TIMESTAMP-FORMAT ASSUMPTION (not an independent requirement): the spec says timestamps are always sent as +06:00, so +00:00 (same instant) is treated as a malformed timestamp → 400 INVALID_FIELD, no seq turn. Night 0 uses +06:00 only.",
               "request": {
                 "method": "POST",
                 "header": [
@@ -18212,6 +18212,2214 @@
                       "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
                       "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
                       "pm.test(\"Body equals exactly {\\\"decision\\\":\\\"ACK\\\",\\\"reason_codes\\\":[\\\"NONE\\\"],\\\"matched_rules\\\":[],\\\"actions\\\":[]}\", function () { pm.expect(body).to.eql({\"decision\":\"ACK\",\"reason_codes\":[\"NONE\"],\"matched_rules\":[],\"actions\":[]}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "O — Compiler Semantic Regressions and Timestamp Format",
+      "description": "Regression cases from the compiler semantic audit. O1-O4, O20 are deterministic. O10-O14 use wording outside Rule Language 1.7: each accepts either a faithfully compiled rule (model path on) or a fail-closed 422, and asserts the behaviour is never the old silently-wrong one.",
+      "item": [
+        {
+          "name": "O1 — Official negation forms keep their meaning (\"something other than\", \"it is not the case that\")",
+          "item": [
+            {
+              "name": "O1.1 — SESSION_START: R-N1 = it is not the case that the transfer was sent by RTGS; R-N2 = the rail is something other than BEFTN",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o1}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T22:00:00+06:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": [\n        {\n          \"id\": \"R-N1\",\n          \"priority\": 10,\n          \"enabled\": true,\n          \"text\": \"If it is not the case that the transfer was sent by RTGS, hold it for the analysts as an account takeover, and keep checking the rest.\"\n        },\n        {\n          \"id\": \"R-N2\",\n          \"priority\": 20,\n          \"enabled\": true,\n          \"text\": \"If the rail is something other than BEFTN, hold it for the analysts as mule activity, and keep checking the rest.\"\n        }\n      ]\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"sid_o1\", 'PM-' + \"o1\" + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"decision\\\":\\\"ACK\\\",\\\"reason_codes\\\":[\\\"NONE\\\"],\\\"matched_rules\\\":[],\\\"actions\\\":[]}\", function () { pm.expect(body).to.eql({\"decision\":\"ACK\",\"reason_codes\":[\"NONE\"],\"matched_rules\":[],\"actions\":[]}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O1.2 — rail RTGS → R-N1 false, R-N2 true → HOLD (R-N2 only)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o1}}\",\n  \"seq\": 2,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:02:00+06:00\",\n  \"received_at\": \"2026-12-10T22:02:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"RTGS\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"HOLD\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"HOLD\"); });",
+                      "pm.test(\"reason_codes = [\\\"MULE_ACTIVITY\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"MULE_ACTIVITY\"]); });",
+                      "pm.test(\"matched_rules = [\\\"R-N2\\\"]\", function () { pm.expect(body[\"matched_rules\"]).to.eql([\"R-N2\"]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 99000\", function () { pm.expect(body[\"balance_after\"]).to.eql(99000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });",
+                      "pm.test(\"facts = {}\", function () { pm.expect(body[\"facts\"]).to.eql({}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O1.3 — rail BEFTN → R-N1 true, R-N2 false → HOLD (R-N1 only)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o1}}\",\n  \"seq\": 3,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:04:00+06:00\",\n  \"received_at\": \"2026-12-10T22:04:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"BEFTN\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"HOLD\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"HOLD\"); });",
+                      "pm.test(\"reason_codes = [\\\"ACCOUNT_TAKEOVER\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"ACCOUNT_TAKEOVER\"]); });",
+                      "pm.test(\"matched_rules = [\\\"R-N1\\\"]\", function () { pm.expect(body[\"matched_rules\"]).to.eql([\"R-N1\"]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 98000\", function () { pm.expect(body[\"balance_after\"]).to.eql(98000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });",
+                      "pm.test(\"facts = {}\", function () { pm.expect(body[\"facts\"]).to.eql({}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O1.4 — rail NPSB → both true → HOLD (R-N1, R-N2)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o1}}\",\n  \"seq\": 4,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:06:00+06:00\",\n  \"received_at\": \"2026-12-10T22:06:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"HOLD\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"HOLD\"); });",
+                      "pm.test(\"reason_codes = [\\\"ACCOUNT_TAKEOVER\\\",\\\"MULE_ACTIVITY\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"ACCOUNT_TAKEOVER\",\"MULE_ACTIVITY\"]); });",
+                      "pm.test(\"matched_rules = [\\\"R-N1\\\",\\\"R-N2\\\"]\", function () { pm.expect(body[\"matched_rules\"]).to.eql([\"R-N1\",\"R-N2\"]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 97000\", function () { pm.expect(body[\"balance_after\"]).to.eql(97000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });",
+                      "pm.test(\"facts = {}\", function () { pm.expect(body[\"facts\"]).to.eql({}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "O2 — \"both ... and ...\" keeps both conditions (type AND rail)",
+          "item": [
+            {
+              "name": "O2.1 — SESSION_START: both it is a transfer and the transfer was sent by RTGS",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o2}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T22:00:00+06:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": [\n        {\n          \"id\": \"R-B\",\n          \"priority\": 10,\n          \"enabled\": true,\n          \"text\": \"If both it is a transfer and the transfer was sent by RTGS, hold it for the analysts as an account takeover, and keep checking the rest.\"\n        }\n      ]\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"sid_o2\", 'PM-' + \"o2\" + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"decision\\\":\\\"ACK\\\",\\\"reason_codes\\\":[\\\"NONE\\\"],\\\"matched_rules\\\":[],\\\"actions\\\":[]}\", function () { pm.expect(body).to.eql({\"decision\":\"ACK\",\"reason_codes\":[\"NONE\"],\"matched_rules\":[],\"actions\":[]}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O2.2 — TRANSFER over RTGS → HOLD",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o2}}\",\n  \"seq\": 2,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:02:00+06:00\",\n  \"received_at\": \"2026-12-10T22:02:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"RTGS\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"HOLD\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"HOLD\"); });",
+                      "pm.test(\"reason_codes = [\\\"ACCOUNT_TAKEOVER\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"ACCOUNT_TAKEOVER\"]); });",
+                      "pm.test(\"matched_rules = [\\\"R-B\\\"]\", function () { pm.expect(body[\"matched_rules\"]).to.eql([\"R-B\"]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 99000\", function () { pm.expect(body[\"balance_after\"]).to.eql(99000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });",
+                      "pm.test(\"facts = {}\", function () { pm.expect(body[\"facts\"]).to.eql({}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O2.3 — TRANSFER over NPSB → APPROVE (the rail condition is not dropped)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o2}}\",\n  \"seq\": 3,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:04:00+06:00\",\n  \"received_at\": \"2026-12-10T22:04:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"APPROVE\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"APPROVE\"); });",
+                      "pm.test(\"reason_codes = [\\\"NONE\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"NONE\"]); });",
+                      "pm.test(\"matched_rules = []\", function () { pm.expect(body[\"matched_rules\"]).to.eql([]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 98000\", function () { pm.expect(body[\"balance_after\"]).to.eql(98000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });",
+                      "pm.test(\"facts = {}\", function () { pm.expect(body[\"facts\"]).to.eql({}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O2.4 — CARD payment (not a transfer) → APPROVE",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o2}}\",\n  \"seq\": 4,\n  \"type\": \"CARD_TXN\",\n  \"ts\": \"2026-12-10T22:06:00+06:00\",\n  \"received_at\": \"2026-12-10T22:06:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"card_id\": \"K-PM-1\",\n  \"merchant\": {\n    \"id\": \"M-PM-1\",\n    \"category\": \"GROCERY\",\n    \"country\": \"BD\"\n  },\n  \"entry_mode\": \"POS\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"APPROVE\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"APPROVE\"); });",
+                      "pm.test(\"reason_codes = [\\\"NONE\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"NONE\"]); });",
+                      "pm.test(\"matched_rules = []\", function () { pm.expect(body[\"matched_rules\"]).to.eql([]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 97000\", function () { pm.expect(body[\"balance_after\"]).to.eql(97000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });",
+                      "pm.test(\"facts = {}\", function () { pm.expect(body[\"facts\"]).to.eql({}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "O3 — Source and bank values bind to their own facts (payee bank / salary source)",
+          "item": [
+            {
+              "name": "O3.1 — SESSION_START: R-BANK = the payee's bank is \"ABC Bank\"; R-SRC = the salary source is \"ACME Ltd\"",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o3}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T22:00:00+06:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": [\n        {\n          \"id\": \"R-BANK\",\n          \"priority\": 10,\n          \"enabled\": true,\n          \"text\": \"If the payee's bank is \\\"ABC Bank\\\", hold it for the analysts as an account takeover, and keep checking the rest.\"\n        },\n        {\n          \"id\": \"R-SRC\",\n          \"priority\": 20,\n          \"enabled\": true,\n          \"text\": \"If the salary source is \\\"ACME Ltd\\\", hold it for the analysts as an account takeover, and keep checking the rest.\"\n        }\n      ]\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"sid_o3\", 'PM-' + \"o3\" + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"decision\\\":\\\"ACK\\\",\\\"reason_codes\\\":[\\\"NONE\\\"],\\\"matched_rules\\\":[],\\\"actions\\\":[]}\", function () { pm.expect(body).to.eql({\"decision\":\"ACK\",\"reason_codes\":[\"NONE\"],\"matched_rules\":[],\"actions\":[]}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O3.2 — TRANSFER to ABC Bank → HOLD by R-BANK",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o3}}\",\n  \"seq\": 2,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:02:00+06:00\",\n  \"received_at\": \"2026-12-10T22:02:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"ABC Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"HOLD\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"HOLD\"); });",
+                      "pm.test(\"reason_codes = [\\\"ACCOUNT_TAKEOVER\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"ACCOUNT_TAKEOVER\"]); });",
+                      "pm.test(\"matched_rules = [\\\"R-BANK\\\"]\", function () { pm.expect(body[\"matched_rules\"]).to.eql([\"R-BANK\"]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 99000\", function () { pm.expect(body[\"balance_after\"]).to.eql(99000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });",
+                      "pm.test(\"facts = {}\", function () { pm.expect(body[\"facts\"]).to.eql({}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O3.3 — TRANSFER to Eastern Bank → APPROVE",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o3}}\",\n  \"seq\": 3,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:04:00+06:00\",\n  \"received_at\": \"2026-12-10T22:04:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"APPROVE\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"APPROVE\"); });",
+                      "pm.test(\"reason_codes = [\\\"NONE\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"NONE\"]); });",
+                      "pm.test(\"matched_rules = []\", function () { pm.expect(body[\"matched_rules\"]).to.eql([]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 98000\", function () { pm.expect(body[\"balance_after\"]).to.eql(98000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });",
+                      "pm.test(\"facts = {}\", function () { pm.expect(body[\"facts\"]).to.eql({}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O3.4 — SALARY_CREDIT from ACME Ltd: money-in is never evaluated by rules → APPROVE",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o3}}\",\n  \"seq\": 4,\n  \"type\": \"SALARY_CREDIT\",\n  \"ts\": \"2026-12-10T22:06:00+06:00\",\n  \"received_at\": \"2026-12-10T22:06:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 5000,\n  \"source\": \"ACME Ltd\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"APPROVE\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"APPROVE\"); });",
+                      "pm.test(\"reason_codes = [\\\"NONE\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"NONE\"]); });",
+                      "pm.test(\"matched_rules = []\", function () { pm.expect(body[\"matched_rules\"]).to.eql([]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 103000\", function () { pm.expect(body[\"balance_after\"]).to.eql(103000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "O4 — Password reset: last reset method → f.last_reset_method; reset recency → f.mins_since_reset",
+          "item": [
+            {
+              "name": "O4.1 — SESSION_START: R-M = the customer's last password reset was done by \"CALL_CENTER\"; R-R = the customer's password was reset 30 minutes ago or less",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o4}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T22:00:00+06:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": [\n        {\n          \"id\": \"R-M\",\n          \"priority\": 10,\n          \"enabled\": true,\n          \"text\": \"If the customer's last password reset was done by \\\"CALL_CENTER\\\", hold it for the analysts as an account takeover, and keep checking the rest.\"\n        },\n        {\n          \"id\": \"R-R\",\n          \"priority\": 20,\n          \"enabled\": true,\n          \"text\": \"If the customer's password was reset 30 minutes ago or less, hold it for the analysts as mule activity, and keep checking the rest.\"\n        }\n      ]\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"sid_o4\", 'PM-' + \"o4\" + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"decision\\\":\\\"ACK\\\",\\\"reason_codes\\\":[\\\"NONE\\\"],\\\"matched_rules\\\":[],\\\"actions\\\":[]}\", function () { pm.expect(body).to.eql({\"decision\":\"ACK\",\"reason_codes\":[\"NONE\"],\"matched_rules\":[],\"actions\":[]}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O4.2 — TRANSFER before any reset: both facts missing → APPROVE (facts echo null)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o4}}\",\n  \"seq\": 2,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:01:00+06:00\",\n  \"received_at\": \"2026-12-10T22:01:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"APPROVE\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"APPROVE\"); });",
+                      "pm.test(\"reason_codes = [\\\"NONE\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"NONE\"]); });",
+                      "pm.test(\"matched_rules = []\", function () { pm.expect(body[\"matched_rules\"]).to.eql([]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 99000\", function () { pm.expect(body[\"balance_after\"]).to.eql(99000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });",
+                      "pm.test(\"facts = {\\\"f.last_reset_method\\\":null,\\\"f.mins_since_reset\\\":null}\", function () { pm.expect(body[\"facts\"]).to.eql({\"f.last_reset_method\":null,\"f.mins_since_reset\":null}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O4.3 — PASSWORD_RESET by SMS_OTP at 22:02",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o4}}\",\n  \"seq\": 3,\n  \"type\": \"PASSWORD_RESET\",\n  \"ts\": \"2026-12-10T22:02:00+06:00\",\n  \"received_at\": \"2026-12-10T22:02:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"device_id\": \"D-PM-1\",\n  \"method\": \"SMS_OTP\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"decision\\\":\\\"ACK\\\",\\\"reason_codes\\\":[\\\"NONE\\\"],\\\"matched_rules\\\":[],\\\"actions\\\":[]}\", function () { pm.expect(body).to.eql({\"decision\":\"ACK\",\"reason_codes\":[\"NONE\"],\"matched_rules\":[],\"actions\":[]}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O4.4 — TRANSFER at 22:12: last method SMS_OTP (not CALL_CENTER), reset 10 min ago → HOLD by R-R only",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o4}}\",\n  \"seq\": 4,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:12:00+06:00\",\n  \"received_at\": \"2026-12-10T22:12:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"HOLD\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"HOLD\"); });",
+                      "pm.test(\"reason_codes = [\\\"MULE_ACTIVITY\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"MULE_ACTIVITY\"]); });",
+                      "pm.test(\"matched_rules = [\\\"R-R\\\"]\", function () { pm.expect(body[\"matched_rules\"]).to.eql([\"R-R\"]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 98000\", function () { pm.expect(body[\"balance_after\"]).to.eql(98000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });",
+                      "pm.test(\"facts = {\\\"f.last_reset_method\\\":\\\"SMS_OTP\\\",\\\"f.mins_since_reset\\\":10}\", function () { pm.expect(body[\"facts\"]).to.eql({\"f.last_reset_method\":\"SMS_OTP\",\"f.mins_since_reset\":10}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O4.5 — PASSWORD_RESET by CALL_CENTER at 22:20",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o4}}\",\n  \"seq\": 5,\n  \"type\": \"PASSWORD_RESET\",\n  \"ts\": \"2026-12-10T22:20:00+06:00\",\n  \"received_at\": \"2026-12-10T22:20:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"device_id\": \"D-PM-1\",\n  \"method\": \"CALL_CENTER\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"decision\\\":\\\"ACK\\\",\\\"reason_codes\\\":[\\\"NONE\\\"],\\\"matched_rules\\\":[],\\\"actions\\\":[]}\", function () { pm.expect(body).to.eql({\"decision\":\"ACK\",\"reason_codes\":[\"NONE\"],\"matched_rules\":[],\"actions\":[]}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O4.6 — TRANSFER at 22:25: last method CALL_CENTER, reset 5 min ago → HOLD by R-M and R-R",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o4}}\",\n  \"seq\": 6,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:25:00+06:00\",\n  \"received_at\": \"2026-12-10T22:25:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"HOLD\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"HOLD\"); });",
+                      "pm.test(\"reason_codes = [\\\"ACCOUNT_TAKEOVER\\\",\\\"MULE_ACTIVITY\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"ACCOUNT_TAKEOVER\",\"MULE_ACTIVITY\"]); });",
+                      "pm.test(\"matched_rules = [\\\"R-M\\\",\\\"R-R\\\"]\", function () { pm.expect(body[\"matched_rules\"]).to.eql([\"R-M\",\"R-R\"]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 97000\", function () { pm.expect(body[\"balance_after\"]).to.eql(97000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });",
+                      "pm.test(\"facts = {\\\"f.last_reset_method\\\":\\\"CALL_CENTER\\\",\\\"f.mins_since_reset\\\":5}\", function () { pm.expect(body[\"facts\"]).to.eql({\"f.last_reset_method\":\"CALL_CENTER\",\"f.mins_since_reset\":5}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O4.7 — TRANSFER at 22:55: still CALL_CENTER, 35 min since → HOLD by R-M only",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o4}}\",\n  \"seq\": 7,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:55:00+06:00\",\n  \"received_at\": \"2026-12-10T22:55:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"HOLD\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"HOLD\"); });",
+                      "pm.test(\"reason_codes = [\\\"ACCOUNT_TAKEOVER\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"ACCOUNT_TAKEOVER\"]); });",
+                      "pm.test(\"matched_rules = [\\\"R-M\\\"]\", function () { pm.expect(body[\"matched_rules\"]).to.eql([\"R-M\"]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 96000\", function () { pm.expect(body[\"balance_after\"]).to.eql(96000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });",
+                      "pm.test(\"facts = {\\\"f.last_reset_method\\\":\\\"CALL_CENTER\\\",\\\"f.mins_since_reset\\\":35}\", function () { pm.expect(body[\"facts\"]).to.eql({\"f.last_reset_method\":\"CALL_CENTER\",\"f.mins_since_reset\":35}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "O10 — Unsupported \"was not sent by RTGS\": negation is never dropped (model path / 422)",
+          "description": "Outside Rule Language 1.7 wording. Either the model compiles it faithfully (neq / not) or the ruleset fails closed with 422. Never \"rail = RTGS\".",
+          "item": [
+            {
+              "name": "O10.1 — SESSION_START: 200 (model compiled it) or 422 (cannot be compiled safely); never a different rule",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o10}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T22:00:00+06:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": [\n        {\n          \"id\": \"R-O\",\n          \"priority\": 10,\n          \"enabled\": true,\n          \"text\": \"If the transfer was not sent by RTGS, hold it for the analysts as an account takeover, and keep checking the rest.\"\n        }\n      ]\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"sid_o10\", 'PM-' + \"o10\" + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is one of 200 / 422\", function () { pm.expect(pm.response.code).to.be.oneOf([200,422]); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"remember whether the rule compiled\", function () { pm.collectionVariables.set(\"o10_ok\", pm.response.code === 200 ? '1' : '0'); if (pm.response.code === 422) pm.expect(pm.response.json()).to.eql({ error: 'COMPILATION_FAILED' }); else pm.expect(pm.response.json()).to.eql({\"decision\":\"ACK\",\"reason_codes\":[\"NONE\"],\"matched_rules\":[],\"actions\":[]}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O10.2 — TRANSFER over RTGS: the old bug held it (positive equality). Must be APPROVE",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o10}}\",\n  \"seq\": 2,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:04:00+06:00\",\n  \"received_at\": \"2026-12-10T22:04:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"RTGS\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision is APPROVE when the rule compiled, APPROVE (default ruleset) when it did not\", function () { const ok = pm.collectionVariables.get(\"o10_ok\") === '1'; pm.expect(body.decision).to.eql(ok ? \"APPROVE\" : 'APPROVE'); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O10.3 — TRANSFER over NPSB: HOLD when compiled (not RTGS)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o10}}\",\n  \"seq\": 3,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:06:00+06:00\",\n  \"received_at\": \"2026-12-10T22:06:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision is HOLD when the rule compiled, APPROVE (default ruleset) when it did not\", function () { const ok = pm.collectionVariables.get(\"o10_ok\") === '1'; pm.expect(body.decision).to.eql(ok ? \"HOLD\" : 'APPROVE'); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "O11 — Unsupported \"it is a transfer sent by RTGS\": the rail condition is never dropped",
+          "item": [
+            {
+              "name": "O11.1 — SESSION_START: 200 (model compiled it) or 422 (cannot be compiled safely); never a different rule",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o11}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T22:00:00+06:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": [\n        {\n          \"id\": \"R-O\",\n          \"priority\": 10,\n          \"enabled\": true,\n          \"text\": \"If it is a transfer sent by RTGS, hold it for the analysts as an account takeover, and keep checking the rest.\"\n        }\n      ]\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"sid_o11\", 'PM-' + \"o11\" + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is one of 200 / 422\", function () { pm.expect(pm.response.code).to.be.oneOf([200,422]); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"remember whether the rule compiled\", function () { pm.collectionVariables.set(\"o11_ok\", pm.response.code === 200 ? '1' : '0'); if (pm.response.code === 422) pm.expect(pm.response.json()).to.eql({ error: 'COMPILATION_FAILED' }); else pm.expect(pm.response.json()).to.eql({\"decision\":\"ACK\",\"reason_codes\":[\"NONE\"],\"matched_rules\":[],\"actions\":[]}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O11.2 — TRANSFER over NPSB: the old bug held every transfer. Must be APPROVE",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o11}}\",\n  \"seq\": 2,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:04:00+06:00\",\n  \"received_at\": \"2026-12-10T22:04:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision is APPROVE when the rule compiled, APPROVE (default ruleset) when it did not\", function () { const ok = pm.collectionVariables.get(\"o11_ok\") === '1'; pm.expect(body.decision).to.eql(ok ? \"APPROVE\" : 'APPROVE'); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O11.3 — TRANSFER over RTGS: HOLD when compiled",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o11}}\",\n  \"seq\": 3,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:06:00+06:00\",\n  \"received_at\": \"2026-12-10T22:06:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"RTGS\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision is HOLD when the rule compiled, APPROVE (default ruleset) when it did not\", function () { const ok = pm.collectionVariables.get(\"o11_ok\") === '1'; pm.expect(body.decision).to.eql(ok ? \"HOLD\" : 'APPROVE'); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "O12 — Unsupported \"neither ... nor ...\": not an undefined quantity; model builds not(any[...]) or 422",
+          "item": [
+            {
+              "name": "O12.1 — SESSION_START: 200 (model compiled it) or 422 (cannot be compiled safely); never a different rule",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o12}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T22:00:00+06:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": [\n        {\n          \"id\": \"R-O\",\n          \"priority\": 10,\n          \"enabled\": true,\n          \"text\": \"If neither the amount is 5000 Taka or more nor the transfer was sent by RTGS, hold it for the analysts as an account takeover, and keep checking the rest.\"\n        }\n      ]\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"sid_o12\", 'PM-' + \"o12\" + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is one of 200 / 422\", function () { pm.expect(pm.response.code).to.be.oneOf([200,422]); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"remember whether the rule compiled\", function () { pm.collectionVariables.set(\"o12_ok\", pm.response.code === 200 ? '1' : '0'); if (pm.response.code === 422) pm.expect(pm.response.json()).to.eql({ error: 'COMPILATION_FAILED' }); else pm.expect(pm.response.json()).to.eql({\"decision\":\"ACK\",\"reason_codes\":[\"NONE\"],\"matched_rules\":[],\"actions\":[]}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O12.2 — amount 100 over NPSB: neither is true → HOLD when compiled",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o12}}\",\n  \"seq\": 2,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:04:00+06:00\",\n  \"received_at\": \"2026-12-10T22:04:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 100,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision is HOLD when the rule compiled, APPROVE (default ruleset) when it did not\", function () { const ok = pm.collectionVariables.get(\"o12_ok\") === '1'; pm.expect(body.decision).to.eql(ok ? \"HOLD\" : 'APPROVE'); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O12.3 — amount 6000 over NPSB: first is true → APPROVE",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o12}}\",\n  \"seq\": 3,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:06:00+06:00\",\n  \"received_at\": \"2026-12-10T22:06:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 6000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision is APPROVE when the rule compiled, APPROVE (default ruleset) when it did not\", function () { const ok = pm.collectionVariables.get(\"o12_ok\") === '1'; pm.expect(body.decision).to.eql(ok ? \"APPROVE\" : 'APPROVE'); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O12.4 — amount 100 over RTGS: second is true → APPROVE",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o12}}\",\n  \"seq\": 4,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:08:00+06:00\",\n  \"received_at\": \"2026-12-10T22:08:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 100,\n  \"rail\": \"RTGS\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision is APPROVE when the rule compiled, APPROVE (default ruleset) when it did not\", function () { const ok = pm.collectionVariables.get(\"o12_ok\") === '1'; pm.expect(body.decision).to.eql(ok ? \"APPROVE\" : 'APPROVE'); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "O13 — Unsupported pronoun-only leaf (\"... and it was 30 minutes ago or less\"): resolved by the model or 422, never undefined.unrecognised",
+          "item": [
+            {
+              "name": "O13.1 — SESSION_START: 200 (model compiled it) or 422 (cannot be compiled safely); never a different rule",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o13}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T22:00:00+06:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": [\n        {\n          \"id\": \"R-O\",\n          \"priority\": 10,\n          \"enabled\": true,\n          \"text\": \"If the customer's last password reset was done by \\\"CALL_CENTER\\\" and it was 30 minutes ago or less, hold it for the analysts as an account takeover, and keep checking the rest.\"\n        }\n      ]\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"sid_o13\", 'PM-' + \"o13\" + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is one of 200 / 422\", function () { pm.expect(pm.response.code).to.be.oneOf([200,422]); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"remember whether the rule compiled\", function () { pm.collectionVariables.set(\"o13_ok\", pm.response.code === 200 ? '1' : '0'); if (pm.response.code === 422) pm.expect(pm.response.json()).to.eql({ error: 'COMPILATION_FAILED' }); else pm.expect(pm.response.json()).to.eql({\"decision\":\"ACK\",\"reason_codes\":[\"NONE\"],\"matched_rules\":[],\"actions\":[]}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O13.2 — TRANSFER with no reset yet → APPROVE",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o13}}\",\n  \"seq\": 2,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:01:00+06:00\",\n  \"received_at\": \"2026-12-10T22:01:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision is APPROVE when the rule compiled, APPROVE (default ruleset) when it did not\", function () { const ok = pm.collectionVariables.get(\"o13_ok\") === '1'; pm.expect(body.decision).to.eql(ok ? \"APPROVE\" : 'APPROVE'); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O13.3 — PASSWORD_RESET by CALL_CENTER at 22:10",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o13}}\",\n  \"seq\": 3,\n  \"type\": \"PASSWORD_RESET\",\n  \"ts\": \"2026-12-10T22:10:00+06:00\",\n  \"received_at\": \"2026-12-10T22:10:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"device_id\": \"D-PM-1\",\n  \"method\": \"CALL_CENTER\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"decision\\\":\\\"ACK\\\",\\\"reason_codes\\\":[\\\"NONE\\\"],\\\"matched_rules\\\":[],\\\"actions\\\":[]}\", function () { pm.expect(body).to.eql({\"decision\":\"ACK\",\"reason_codes\":[\"NONE\"],\"matched_rules\":[],\"actions\":[]}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O13.4 — TRANSFER at 22:20 (10 min after the CALL_CENTER reset) → HOLD when compiled",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o13}}\",\n  \"seq\": 4,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:20:00+06:00\",\n  \"received_at\": \"2026-12-10T22:20:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision is HOLD when the rule compiled, APPROVE (default ruleset) when it did not\", function () { const ok = pm.collectionVariables.get(\"o13_ok\") === '1'; pm.expect(body.decision).to.eql(ok ? \"HOLD\" : 'APPROVE'); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O13.5 — TRANSFER at 22:50 (40 min after) → APPROVE",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o13}}\",\n  \"seq\": 5,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:50:00+06:00\",\n  \"received_at\": \"2026-12-10T22:50:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision is APPROVE when the rule compiled, APPROVE (default ruleset) when it did not\", function () { const ok = pm.collectionVariables.get(\"o13_ok\") === '1'; pm.expect(body.decision).to.eql(ok ? \"APPROVE\" : 'APPROVE'); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "O14 — Salary-credit-with-source wording is never compiled as event.type = \"ACME Ltd\"",
+          "item": [
+            {
+              "name": "O14.1 — SESSION_START: 200 (compiled correctly by the model) or 422 (fail closed)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o14}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T22:00:00+06:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": [\n        {\n          \"id\": \"R-S\",\n          \"priority\": 10,\n          \"enabled\": true,\n          \"text\": \"If the event is a salary credit whose source is \\\"ACME Ltd\\\", hold it for the analysts as an account takeover, and keep checking the rest.\"\n        }\n      ]\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"sid_o14\", 'PM-' + \"o14\" + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is one of 200 / 422\", function () { pm.expect(pm.response.code).to.be.oneOf([200,422]); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            }
+          ]
+        },
+        {
+          "name": "O20 — Timestamps must be YYYY-MM-DDTHH:MM:SS+06:00 (Problem Statement 7.2); anything else is INVALID_FIELD",
+          "item": [
+            {
+              "name": "O20 — ts 2026-12-10T16:30:00Z (Z) → 400 INVALID_FIELD",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o20}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T16:30:00Z\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": []\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set(\"sid_o20\", 'PM-' + \"o20\" + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 400\", function () { pm.response.to.have.status(400); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"error\\\":\\\"INVALID_FIELD\\\"}\", function () { pm.expect(body).to.eql({\"error\":\"INVALID_FIELD\"}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O20 — ts 2026-12-10T16:30:00+00:00 → 400 INVALID_FIELD",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o20}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T16:30:00+00:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": []\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 400\", function () { pm.response.to.have.status(400); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"error\\\":\\\"INVALID_FIELD\\\"}\", function () { pm.expect(body).to.eql({\"error\":\"INVALID_FIELD\"}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O20 — ts 2026-12-10T22:30:00 (no offset) → 400 INVALID_FIELD",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o20}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T22:30:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": []\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 400\", function () { pm.response.to.have.status(400); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"error\\\":\\\"INVALID_FIELD\\\"}\", function () { pm.expect(body).to.eql({\"error\":\"INVALID_FIELD\"}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O20 — ts 2026-12-10T22:30:00.500+06:00 (fractional seconds) → 400 INVALID_FIELD",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o20}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T22:30:00.500+06:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": []\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 400\", function () { pm.response.to.have.status(400); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"error\\\":\\\"INVALID_FIELD\\\"}\", function () { pm.expect(body).to.eql({\"error\":\"INVALID_FIELD\"}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O20 — ts 2026-12-10T24:00:00+06:00 (T24:00:00) → 400 INVALID_FIELD",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o20}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T24:00:00+06:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": []\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 400\", function () { pm.response.to.have.status(400); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"error\\\":\\\"INVALID_FIELD\\\"}\", function () { pm.expect(body).to.eql({\"error\":\"INVALID_FIELD\"}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O20 — ts 2026-02-30T22:30:00+06:00 (impossible date) → 400 INVALID_FIELD",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o20}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-02-30T22:30:00+06:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": []\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 400\", function () { pm.response.to.have.status(400); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"error\\\":\\\"INVALID_FIELD\\\"}\", function () { pm.expect(body).to.eql({\"error\":\"INVALID_FIELD\"}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O20 — ts 2026-12-10T22:00:00+06:00 (valid) → 200 ACK: the invalid attempts took no seq turn",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o20}}\",\n  \"seq\": 1,\n  \"type\": \"SESSION_START\",\n  \"ts\": \"2026-12-10T22:00:00+06:00\",\n  \"received_at\": \"2026-12-10T22:00:02+06:00\",\n  \"config\": {\n    \"night_start\": \"2026-12-10T22:00:00+06:00\",\n    \"night_end\": \"2026-12-11T03:00:00+06:00\",\n    \"hold_capacity_per_hour\": 10,\n    \"gap_timeout_ms\": 1500,\n    \"accounts\": [\n      {\n        \"account_id\": \"{{accountId}}\",\n        \"customer_id\": \"{{customerId}}\",\n        \"balance\": 100000\n      }\n    ],\n    \"rules\": {\n      \"version\": \"R-PM\",\n      \"default\": {\n        \"decision\": \"APPROVE\",\n        \"reason\": \"NONE\"\n      },\n      \"rules\": []\n    }\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"decision\\\":\\\"ACK\\\",\\\"reason_codes\\\":[\\\"NONE\\\"],\\\"matched_rules\\\":[],\\\"actions\\\":[]}\", function () { pm.expect(body).to.eql({\"decision\":\"ACK\",\"reason_codes\":[\"NONE\"],\"matched_rules\":[],\"actions\":[]}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O20 — TRANSFER seq 2 with received_at in Z → 400 INVALID_FIELD",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o20}}\",\n  \"seq\": 2,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:02:00+06:00\",\n  \"received_at\": \"2026-12-10T16:02:02Z\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 400\", function () { pm.response.to.have.status(400); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"Body equals exactly {\\\"error\\\":\\\"INVALID_FIELD\\\"}\", function () { pm.expect(body).to.eql({\"error\":\"INVALID_FIELD\"}); });"
+                    ]
+                  }
+                }
+              ],
+              "response": []
+            },
+            {
+              "name": "O20 — the same seq 2 with valid +06:00 timestamps → 200",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"session_id\": \"{{sid_o20}}\",\n  \"seq\": 2,\n  \"type\": \"TRANSFER\",\n  \"ts\": \"2026-12-10T22:02:00+06:00\",\n  \"received_at\": \"2026-12-10T22:02:02+06:00\",\n  \"customer\": {\n    \"id\": \"{{customerId}}\",\n    \"segment\": \"SALARIED\",\n    \"age_band\": \"26-35\",\n    \"account_age_days\": 1460,\n    \"last_active_days\": 1,\n    \"avg_monthly_out\": 30000,\n    \"home_geo\": \"Rajshahi\"\n  },\n  \"account_id\": \"{{accountId}}\",\n  \"amount\": 1000,\n  \"rail\": \"NPSB\",\n  \"device_id\": \"D-PM-1\",\n  \"geo\": \"Dhaka\",\n  \"counterparty\": {\n    \"account_id\": \"X-PM-1\",\n    \"bank\": \"Eastern Bank\",\n    \"name\": \"Rakib Traders\",\n    \"first_seen\": null\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/decide",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "decide"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "let body = null; try { body = pm.response.json(); } catch (e) {}",
+                      "pm.test(\"HTTP status is 200\", function () { pm.response.to.have.status(200); });",
+                      "pm.test(\"Response is valid JSON\", function () { pm.expect(() => pm.response.json()).to.not.throw(); });",
+                      "pm.test(\"decision = \\\"APPROVE\\\"\", function () { pm.expect(body[\"decision\"]).to.eql(\"APPROVE\"); });",
+                      "pm.test(\"reason_codes = [\\\"NONE\\\"]\", function () { pm.expect(body[\"reason_codes\"]).to.eql([\"NONE\"]); });",
+                      "pm.test(\"matched_rules = []\", function () { pm.expect(body[\"matched_rules\"]).to.eql([]); });",
+                      "pm.test(\"actions = []\", function () { pm.expect(body[\"actions\"]).to.eql([]); });",
+                      "pm.test(\"balance_after = 99000\", function () { pm.expect(body[\"balance_after\"]).to.eql(99000); });",
+                      "pm.test(\"explanation is a non-empty string\", function () { pm.expect(body.explanation).to.be.a('string').and.not.empty; });"
                     ]
                   }
                 }

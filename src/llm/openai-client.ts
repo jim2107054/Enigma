@@ -16,6 +16,8 @@ export interface CompileCall {
 /** What the compile service needs from a model: raw structured output for a rule text. */
 export interface RuleLlm {
   readonly model: string;
+  /** Everything besides the rule text that changes the output (model, reasoning effort): part of the cache key. */
+  readonly cacheTag?: string;
   compile(ruleText: string, call: CompileCall): Promise<unknown>;
 }
 
@@ -26,11 +28,9 @@ export interface ResponsesClient {
   };
 }
 
-export interface OpenAiConfig {
-  apiKey: string;
-  model: string;
-  timeoutMs: number;
-}
+export const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'medium';
 
 export function createOpenAiClient(apiKey: string, timeoutMs: number): ResponsesClient {
   return new OpenAI({ apiKey, maxRetries: 0, timeout: timeoutMs }) as unknown as ResponsesClient;
@@ -40,10 +40,14 @@ const INSTRUCTIONS = buildInstructions();
 const SCHEMA = buildRuleSchema();
 
 export class OpenAiRuleLlm implements RuleLlm {
+  readonly cacheTag: string;
   constructor(
     readonly model: string,
     private client: ResponsesClient,
-  ) {}
+    private effort: ReasoningEffort = DEFAULT_REASONING_EFFORT,
+  ) {
+    this.cacheTag = `${model}|effort=${effort}`;
+  }
 
   async compile(ruleText: string, call: CompileCall): Promise<unknown> {
     let res: any;
@@ -54,15 +58,19 @@ export class OpenAiRuleLlm implements RuleLlm {
           instructions: INSTRUCTIONS,
           input: buildInput(ruleText),
           text: { format: { type: 'json_schema', name: 'night_watch_rule', strict: true, schema: SCHEMA } },
+          reasoning: { effort: this.effort },
           store: false,
           max_output_tokens: 8000,
         },
         { signal: call.signal, timeout: call.timeoutMs, maxRetries: 0 },
       );
     } catch (e) {
-      const name = (e as { name?: string }).name ?? '';
+      const err = e as { name?: string; status?: number; code?: string };
+      const name = err.name ?? '';
       if (call.signal.aborted || /Timeout|Abort/i.test(name)) throw new LlmRejection('timeout', 'OpenAI call timed out or was cancelled');
-      throw new LlmRejection('api_error', `OpenAI call failed (${name || 'error'})`);
+      // access (401/403/404 model_not_found), rate limit (429) and server errors fail the ruleset: never another model, never a retry
+      const kind = err.status === 429 ? 'rate_limited' : err.status === 404 || err.code === 'model_not_found' ? 'model_unavailable' : err.status === 401 || err.status === 403 ? 'access_denied' : 'error';
+      throw new LlmRejection('api_error', `OpenAI call failed (${kind}${err.status ? ` ${err.status}` : ''})`);
     }
     if (res?.status === 'incomplete') throw new LlmRejection('incomplete', 'response incomplete');
     if (res?.status === 'failed' || res?.error) throw new LlmRejection('api_error', 'response failed');
@@ -86,7 +94,12 @@ export function llmFromEnv(env: NodeJS.ProcessEnv = process.env): { llm: RuleLlm
   const apiKey = env.OPENAI_API_KEY?.trim();
   const model = env.OPENAI_MODEL?.trim();
   if (!apiKey || !model) return null;
+  const effort = (env.OPENAI_REASONING_EFFORT?.trim() || DEFAULT_REASONING_EFFORT) as ReasoningEffort;
+  if (!REASONING_EFFORTS.includes(effort)) {
+    console.error(`OPENAI_REASONING_EFFORT must be one of ${REASONING_EFFORTS.join(', ')}; model path disabled`);
+    return null;
+  }
   const t = Number(env.OPENAI_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(t) && t > 0 ? t : 4000;
-  return { llm: new OpenAiRuleLlm(model, createOpenAiClient(apiKey, timeoutMs)), timeoutMs };
+  return { llm: new OpenAiRuleLlm(model, createOpenAiClient(apiKey, timeoutMs), effort), timeoutMs };
 }

@@ -71,7 +71,7 @@ export class RuleCompileService {
 
   cacheKey(text: string): string {
     return createHash('sha256')
-      .update(`${this.llm?.model ?? ''}\u0000${PROMPT_VERSION}\u0000${normaliseText(text)}`)
+      .update(`${this.llm ? (this.llm.cacheTag ?? this.llm.model) : ''}\u0000${PROMPT_VERSION}\u0000${normaliseText(text)}`)
       .digest('hex');
   }
 

@@ -7,3 +7,7 @@ test
 problem_set
 prd.md
 prompt.md
+
+.env
+.env.*
+!.env.example

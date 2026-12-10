@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { compileRuleset } from './compiler';
+import { RuleCompileService } from './compile-service';
 import { buildRuleset, CombineMode, evaluate } from './evaluator';
 import { FactContext, getPath, HistEntry } from './features';
 import { dhakaHourBucket, parseTs } from './time';
@@ -17,7 +17,15 @@ interface Pending {
   arrivedAt: number;
   promise: Promise<HttpResult>;
   resolve: (r: HttpResult) => void;
+  /** The seq slot is reserved but the rules are still being compiled by the model: never skipped, never processed yet. */
+  compiling: boolean;
+  /** Result of compiling the event's ruleset (SESSION_START / RULES_UPDATE only). */
+  pre?: Precompiled;
+  /** The account check could not run on arrival (session not configured yet): repeat it when the turn comes. */
+  recheckAccounts: boolean;
 }
+
+type Precompiled = { ruleset: CompiledRuleset } | { failed: true };
 
 interface Hold {
   account: string;
@@ -51,6 +59,8 @@ function eventHash(ev: NwEvent): string {
 }
 
 const MAX_WAIT_MS = 6000;
+/** Official limit is 8 s per /decide; keep about 500 ms for serialisation and safety. */
+export const REQUEST_BUDGET_MS = 7500;
 
 export class Session {
   accounts = new Map<string, { customerId: string; balance: number }>();
@@ -78,10 +88,14 @@ export class Session {
 export class Engine {
   sessions = new Map<string, Session>();
 
-  constructor(private combine: CombineMode = 'severity') {}
+  constructor(
+    private combine: CombineMode = 'severity',
+    readonly compiler: RuleCompileService = new RuleCompileService({ llm: null }),
+  ) {}
 
   /** Handle one parsed request body. */
   async handle(body: unknown): Promise<HttpResult> {
+    const arrivedAt = Date.now();
     const code = validateEvent(body);
     if (code) return err(400, code);
     const ev = body as NwEvent;
@@ -106,9 +120,46 @@ export class Engine {
 
     let resolve!: (r: HttpResult) => void;
     const promise = new Promise<HttpResult>((r) => (resolve = r));
-    s.pending.set(ev.seq, { event: ev, hash, arrivedAt: Date.now(), promise, resolve });
+    const p: Pending = {
+      event: ev,
+      hash,
+      arrivedAt,
+      promise,
+      resolve,
+      compiling: false,
+      recheckAccounts: !s.configured && (MONEY_IN.has(ev.type) || MONEY_OUT.has(ev.type)),
+    };
+    // reserve the seq slot first; compilation (possibly a network call) happens outside the ordered, synchronous path
+    s.pending.set(ev.seq, p);
+    if (ev.type === 'SESSION_START' || ev.type === 'RULES_UPDATE') this.prepareRules(s, p);
     this.drain(s);
     return promise;
+  }
+
+  /** Classify the ruleset; if the model is needed, mark the slot as compiling and finish in the background. */
+  private prepareRules(s: Session, p: Pending): void {
+    const ev = p.event;
+    const rules = (ev.type === 'SESSION_START' ? (ev.config as JsonObject).rules : ev.rules) as JsonObject;
+    let plan;
+    try {
+      plan = this.compiler.plan(rules);
+    } catch (e) {
+      p.pre = { failed: true };
+      return;
+    }
+    if (plan.state === 'ready') p.pre = { ruleset: plan.ruleset };
+    else if (plan.state === 'failed') p.pre = { failed: true };
+    else {
+      p.compiling = true;
+      // never later than 7.5 s after the oldest request still waiting in this night
+      let oldest = p.arrivedAt;
+      for (const q of s.pending.values()) oldest = Math.min(oldest, q.arrivedAt);
+      void plan.run(oldest + REQUEST_BUDGET_MS).then((out) => {
+        p.pre = out.ok ? { ruleset: out.ruleset } : { failed: true };
+        p.compiling = false;
+        this.drain(s);
+      });
+    }
   }
 
   private checkAccounts(s: Session, ev: NwEvent): ErrorCode | null {
@@ -127,11 +178,12 @@ export class Engine {
   private drain(s: Session): void {
     for (;;) {
       const p = s.pending.get(s.nextSeq);
-      if (!p) break;
+      if (!p || p.compiling) break; // a reserved slot waiting for compilation is never skipped
       s.pending.delete(s.nextSeq);
       let result: HttpResult;
       try {
-        result = this.process(s, p.event);
+        const late = p.recheckAccounts ? this.checkAccounts(s, p.event) : null;
+        result = late ? err(400, late) : this.process(s, p.event, p.pre);
       } catch (e) {
         // Never leave a request hanging; an internal fault is reported as a plain ACK-less 500-free result.
         result = { status: 200, body: ACK() };
@@ -145,7 +197,8 @@ export class Engine {
   }
 
   private armTimer(s: Session): void {
-    if (s.pending.size === 0) {
+    // the head of the queue waiting for compilation is not a missing seq: no gap timer until it is done
+    if (s.pending.size === 0 || s.pending.has(s.nextSeq)) {
       if (s.timer) clearTimeout(s.timer);
       s.timer = null;
       s.timerSeq = -1;
@@ -154,7 +207,11 @@ export class Engine {
     if (s.timer && s.timerSeq === s.nextSeq) return;
     if (s.timer) clearTimeout(s.timer);
     s.timerSeq = s.nextSeq;
-    s.timer = setTimeout(() => this.onGap(s), Math.min(s.gapMs, MAX_WAIT_MS));
+    // the official gap timeout, shortened only when the oldest waiting request would otherwise pass the 8 s budget
+    let oldest = Infinity;
+    for (const q of s.pending.values()) oldest = Math.min(oldest, q.arrivedAt);
+    const left = Math.max(0, oldest + REQUEST_BUDGET_MS - Date.now());
+    s.timer = setTimeout(() => this.onGap(s), Math.min(s.gapMs, MAX_WAIT_MS, left));
   }
 
   /** The gap timeout elapsed: give up the missing seq(s) and carry on. */
@@ -177,15 +234,15 @@ export class Engine {
 
   // ---------------------------------------------------------------- event processing
 
-  private process(s: Session, ev: NwEvent): HttpResult {
+  private process(s: Session, ev: NwEvent, pre?: Precompiled): HttpResult {
     const t = parseTs(ev.ts) as number;
     let result: HttpResult;
     switch (ev.type) {
       case 'SESSION_START':
-        result = this.onSessionStart(s, ev);
+        result = this.onSessionStart(s, ev, pre);
         break;
       case 'RULES_UPDATE':
-        result = this.onRulesUpdate(s, ev);
+        result = this.onRulesUpdate(s, ev, pre);
         break;
       case 'ANALYST_VERDICT':
         this.onVerdict(s, ev);
@@ -202,7 +259,7 @@ export class Engine {
     return result;
   }
 
-  private onSessionStart(s: Session, ev: NwEvent): HttpResult {
+  private onSessionStart(s: Session, ev: NwEvent, pre?: Precompiled): HttpResult {
     const cfg = ev.config as JsonObject;
     for (const a of cfg.accounts as JsonObject[]) {
       s.accounts.set(a.account_id as string, {
@@ -214,23 +271,21 @@ export class Engine {
     s.gapMs = Math.max(0, cfg.gap_timeout_ms as number);
     s.configured = true;
     const rules = cfg.rules as JsonObject;
-    try {
-      s.ruleset = compileRuleset(rules);
+    if (pre && 'ruleset' in pre) {
+      s.ruleset = pre.ruleset;
       return { status: 200, body: ACK() };
-    } catch (e) {
-      const d = rules.default as { decision: Decision; reason: never };
-      s.ruleset = buildRuleset(String(rules.version), { decision: d.decision, reason: d.reason }, []);
-      return err(422, 'COMPILATION_FAILED');
     }
+    const d = rules.default as { decision: Decision; reason: never };
+    s.ruleset = buildRuleset(String(rules.version), { decision: d.decision, reason: d.reason }, []);
+    return err(422, 'COMPILATION_FAILED');
   }
 
-  private onRulesUpdate(s: Session, ev: NwEvent): HttpResult {
-    try {
-      s.ruleset = compileRuleset(ev.rules as JsonObject);
+  private onRulesUpdate(s: Session, ev: NwEvent, pre?: Precompiled): HttpResult {
+    if (pre && 'ruleset' in pre) {
+      s.ruleset = pre.ruleset; // a failed update leaves the previous ruleset in force
       return { status: 200, body: ACK() };
-    } catch {
-      return err(422, 'COMPILATION_FAILED');
     }
+    return err(422, 'COMPILATION_FAILED');
   }
 
   private onMoneyIn(s: Session, ev: NwEvent): ApiResponse {

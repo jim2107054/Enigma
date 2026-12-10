@@ -1,9 +1,10 @@
 import Fastify, { FastifyInstance } from 'fastify';
 import { Engine } from './engine';
+import { RuleCompileService } from './compile-service';
 import { CombineMode } from './evaluator';
 
-export function buildApp(opts: { logger?: boolean; combine?: CombineMode } = {}): { app: FastifyInstance; engine: Engine } {
-  const engine = new Engine(opts.combine ?? (process.env.NW_COMBINE === 'first' ? 'first' : 'severity'));
+export function buildApp(opts: { logger?: boolean; combine?: CombineMode; compiler?: RuleCompileService } = {}): { app: FastifyInstance; engine: Engine } {
+  const engine = new Engine(opts.combine ?? (process.env.NW_COMBINE === 'first' ? 'first' : 'severity'), opts.compiler);
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 8 * 1024 * 1024 });
 
   // Accept any content type; parse the JSON ourselves so we can answer MALFORMED_JSON exactly.

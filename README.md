@@ -20,8 +20,9 @@ synchronously with the one correct response.
 | State | In memory, one process |
 | Container | Docker (multi-stage, non-root) |
 
-No database, no queue, no LLM and no network call at request time. The rules are compiled by a deterministic
-parser, so latency is microseconds and nothing external can fail during the evaluation window.
+No database and no queue. Rules are compiled by a deterministic parser (microseconds). Only rule wording the
+parser classifies as `unsupported_syntax` may be sent to OpenAI (see "Hybrid rule compiler"); every transaction
+decision is made by the deterministic evaluator and no model call ever happens while a transaction is evaluated.
 Request validation is hand written (not Zod) because the grader scores the exact error code and the
 MISSING_FIELD / INVALID_FIELD / UNKNOWN_* split.
 
@@ -148,6 +149,9 @@ npm run load                              # shuffled 30-request bursts on severa
 | `PORT` | `8080` | Listen port (hosts such as Render/Railway/Fly set it) |
 | `HOST` | `0.0.0.0` | Bind address |
 | `NW_COMBINE` | `severity` | `severity` (default) or `first` (opt-in): how several matched rules combine; see assumptions |
+| `OPENAI_API_KEY` | unset | Key for the rule-wording translator; read from `.env.local` / `.env` (git- and docker-ignored) or the environment. Unset: parser only |
+| `OPENAI_MODEL` | unset | Model for the translator (required together with the key; no default) |
+| `OPENAI_TIMEOUT_MS` | `4000` | Per-call cap; the remaining /decide budget (7.5 s from the oldest waiting request) can only lower it |
 | `NW_LOG` | unset | `1` enables Fastify request logging |
 | `NW_DEBUG` | unset | Set to print compiler warnings about undefined quantities |
 
@@ -205,3 +209,19 @@ auto-stop/sleep, and use the platform's HTTPS URL as the base URL. Do not redepl
 - [Fastify](https://fastify.dev) (HTTP server), [TypeScript](https://www.typescriptlang.org),
   [Vitest](https://vitest.dev), [tsx](https://github.com/privatenumber/tsx), `@types/node`. All MIT licensed.
 - Problem statement, rule language and Night 0 fixture: RUET CSE Fest 2K27 Byte City organisers.
+
+## Hybrid rule compiler
+
+`classifyText` (src/compiler.ts) returns one of: `ok`, `undefined_quantity` (compiled to a missing fact, never sent
+to a model), `unsupported_syntax` (outcome read, condition wording not understood) or `malformed` (no decision /
+reason / stop statement; fails at once). Only `unsupported_syntax` rules are sent to OpenAI (Responses API, strict
+Structured Outputs, `maxRetries: 0`, `store: false`), with the static rule-language documentation and the rule text
+only. The reply is validated locally (facts and operators from the one registry in `src/features.ts` plus the
+event-field allowlist in `src/llm/facts.ts`, no `undefined.*`, literals must appear in the text, nesting <= 5) and its
+decision / reason / freeze / stop must equal the deterministic extraction, otherwise the whole ruleset fails with
+`422 COMPILATION_FAILED`. A ruleset is compiled atomically. Successful results are cached by
+`sha256(model + prompt version + normalised text)`; failures are never cached.
+
+A SESSION_START / RULES_UPDATE waiting for the model keeps its seq slot reserved (never treated as missing, never
+skipped); later events wait behind it and no ruleset is activated half-compiled. The gap timer runs concurrently with
+the compile. Optional live check with your own key: `npm run test:live`.
